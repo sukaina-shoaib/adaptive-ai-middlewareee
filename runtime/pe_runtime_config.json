@@ -1,0 +1,7 @@
+{
+    "CUDA_VISIBLE_DEVICES": "1",
+    "PE_BACKEND": "fp16",
+    "PE_STRUCTURED": "1",
+    "PE_ADAPTER": "models/final43_candidate",
+    "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"
+}

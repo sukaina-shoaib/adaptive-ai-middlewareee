@@ -1,3 +1,4 @@
+from business.fewshot_guidance import FEWSHOT_GUIDANCE
 from business.unified_plan import UnifiedPlan, GUIDANCE as UNIFIED_GUIDANCE
 import json, time, threading, re, hashlib
 from business.reliability import SemanticAcceptance
@@ -71,7 +72,7 @@ class PromptEngineeringEngine:
         if getattr(self.releaseConfig, 'exact_cache', False) and self.results is not None:
             from pathlib import Path
             checksum = self.cache_checksum
-            identity = [self.releaseConfig.version, self.releaseConfig.model_name, checksum, self.releaseConfig.backend, self.releaseConfig.max_tokens, self.releaseConfig.max_input_tokens, getattr(self.releaseConfig, "bounded_repair", False), SINGLE_GUIDANCE, GROUP_GUIDANCE, COMPACT_GUIDANCE, FINAL_GUIDANCE, ADAPTIVE_GUIDANCE, getattr(self.releaseConfig,"task_first",False), getattr(self.releaseConfig,"final_review",False), getattr(self.releaseConfig,"compact_plan",False), getattr(self.releaseConfig, "group_first", False), getattr(self.releaseConfig, "acceptance_gate", False), self.releaseConfig.structured, getattr(self.releaseConfig, "canonical_metadata", False), getattr(self.releaseConfig, "atomic_handoff", False), style_contract(req.styles), req.model_dump()]
+            identity = ["dependency-planning-v124", self.releaseConfig.version, self.releaseConfig.model_name, checksum, self.releaseConfig.backend, self.releaseConfig.max_tokens, self.releaseConfig.max_input_tokens, getattr(self.releaseConfig, "bounded_repair", False), SINGLE_GUIDANCE, GROUP_GUIDANCE, COMPACT_GUIDANCE, FINAL_GUIDANCE, ADAPTIVE_GUIDANCE, getattr(self.releaseConfig,"task_first",False), getattr(self.releaseConfig,"final_review",False), getattr(self.releaseConfig,"compact_plan",False), getattr(self.releaseConfig, "group_first", False), getattr(self.releaseConfig, "acceptance_gate", False), self.releaseConfig.structured, getattr(self.releaseConfig, "canonical_metadata", False), getattr(self.releaseConfig, "atomic_handoff", False), style_contract(req.styles), req.model_dump()]
             cache_key = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             cached = self.results.get_exact(cache_key)
             if cached is not None:
@@ -98,15 +99,28 @@ class PromptEngineeringEngine:
             messages = self.guidance.build_system_prompt(self.selector.select(req))
             from business.trained_plan import FINAL69_GUIDANCE
             messages[0]["content"] = FINAL69_GUIDANCE if self.releaseConfig.version in ("final-6.9", "final-7.2") else QUALITY_GUIDANCE if self.releaseConfig.version == "final-6.2" else TRAINED_GUIDANCE
+
         if self.releaseConfig.version == "final-7.2":
-            from business.trained_plan import FINAL72_GUIDANCE
-            # Match the actual adapter training serialization and system instruction.
             messages = [
-                {"role": "system", "content": FINAL_GUIDANCE + FINAL72_GUIDANCE + '\n\nADAPTIVE PROMPT OPTIMIZATION:\n\nOptimize the instruction, not the scope of the task.\n\nPreserve all original objectives, technical details,\nconstraints and requested deliverables.\n\nImprove clarity, precision, organization and actionability.\nDo not merely paraphrase when useful refinement is possible.\nDo not expand the subject with unrequested subtopics.\n\nApply selected styles as concrete instructions:\n\n- default: clear, precise and natural instructions.\n- beginner: accessible language, clear explanations,\n  simple readable code and helpful comments where relevant.\n- academic: formal language and precise terminology.\n- quick: direct and concise instructions.\n- detailed: appropriate depth within the original scope.\n- step_by_step: logical sequential organization.\n- examples: relevant examples of the requested subject.\n- structured: clear and logical organization.\n\nFor programming requests, encourage appropriate software\nengineering practices, including readability, simplicity,\nmeaningful naming, maintainability and modularity.\n\nApply KISS, DRY, YAGNI, SOLID and secure coding practices\nonly where relevant to the actual task.\n\nDo not force design patterns, classes, frameworks,\ntechnologies or unnecessary architecture.\n\nFor beginner programming requests, prioritize simple,\nunderstandable implementations over advanced complexity.\n\nFor diagrams, charts and images, improve clarity and\npresentation without inventing content or data.\n\nKeep related deliverables consistent.\nSeparate independent objectives.\nPreserve actual dependencies.\n\nPreserve already effective instructions when further\nrefinement provides no meaningful benefit.\n\nUse the minimum modification necessary to improve quality.\n\nDo not answer the request.\nDo not compress the request.\nMaintain the existing JSON schema.\n\n' + "\nConfirmed output types: " + json.dumps(req.selected_output_types)},
-                {"role": "user", "content": json.dumps({**req.model_dump(), "style_requirements": style_contract(req.styles)}, ensure_ascii=False, separators=(",", ":"))},
+                {
+                    "role": "system",
+                    "content": FINAL_GUIDANCE + "\n" + FEWSHOT_GUIDANCE
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            **req.model_dump(),
+                            "style_requirements": style_contract(req.styles)
+                        },
+                        ensure_ascii=False,
+                        separators=(",", ":")
+                    )
+                }
             ]
         if strict:
             messages[0]["content"] += "\n" + GUIDANCE
+        messages[0]["content"] += '\n\nMANDATORY TASK PLANNING RULES:\n\n1. Identify every independently requested deliverable\n   before optimizing any prompt.\n\n2. Independent objectives must have separate job IDs\n   and empty dependency lists.\n\n3. Sharing an output type does not make tasks dependent.\n\n4. Tasks are dependent only when one requires the result,\n   artifact or specific content of another task.\n\n5. Do not combine independent text and image requests.\n\n6. A comparison between two subjects is one joint task.\n\n7. Apply selected response styles individually to each\n   task without adding unrequested deliverables.\n\n8. For Default style, preserve original task wording.\n   Perform decomposition only when necessary.\n   Do not perform stylistic prompt rewriting.\n\n9. Do not add programming implementations, examples,\n   diagrams or other deliverables unless requested by\n   the prompt or applicable confirmed selections.\n\nExamples:\n\nExplain binary search and merge sort:\nTwo independent text jobs.\n\nExplain binary search and generate an image of a cat:\nOne text job and one independent image job.\n\nExplain binary search and generate an image of its working:\nRelated jobs belonging to one atomic group.\n\nCompare binary search and merge sort:\nOne text job.\n\nExplain binary search and write its implementation:\nRelated text and code jobs in one atomic group.\n\nCheck the task graph before returning the final JSON.\n'
         mode='optimized'; plan=None
         try:
             with self.lock:
