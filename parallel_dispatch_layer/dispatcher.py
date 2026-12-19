@@ -96,7 +96,8 @@ class ParallelDispatcher:
 
                     output = await self.adapters.generate(
                         unit["route"],
-                        prompt
+                        prompt,
+                        images=unit.get("input_images", [])
                     )
 
                 return dict(

@@ -46,3 +46,5 @@ intent_detection_layer/intelligence_layer/encoder/
 
 # Keep the small Qwen trained adapter
 !prompt_engineering_layer/models/final43_candidate/adapter_model.safetensors
+
+*_backup_*.py

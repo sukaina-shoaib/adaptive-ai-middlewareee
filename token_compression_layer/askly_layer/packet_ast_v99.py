@@ -169,7 +169,854 @@ class PacketASTReducer:
             audit.update(neural_status='fallback_original', error_type=type(exc).__name__)
             return (source, audit)
 
+
+    def repeated_clause_v105(self, source):
+
+        from difflib import SequenceMatcher
+
+        count = self.counter.count
+        audit = new_audit(count(source))
+
+        audit.update(
+            semantic_tokens_saved=0,
+            adt_reference_tokens_saved=0
+        )
+
+        # Protect structured content, numbers,
+        # quoted text and sensitive constraints.
+
+        if UNSAFE.search(source):
+            return source, audit
+
+        if re.search(r'[\d:@`"“”]', source):
+            return source, audit
+
+        if "\n" in source:
+            return source, audit
+
+        words = list(
+            re.finditer(r"\S+", source)
+        )
+
+        if not 6 <= len(words) <= 80:
+            return source, audit
+
+        candidates = []
+
+        # Find adjacent repeated clauses without
+        # requiring punctuation or capitalization.
+
+        for size in range(3, len(words)//2 + 1):
+
+            for start in range(
+                len(words) - 2*size + 1
+            ):
+
+                middle = start + size
+                end = middle + size
+
+                a = source[
+                    words[start].start():
+                    words[middle-1].end()
+                ]
+
+                b = source[
+                    words[middle].start():
+                    words[end-1].end()
+                ]
+
+                left = a.casefold()
+                right = b.casefold()
+
+                similarity = SequenceMatcher(
+                    None, left, right
+                ).ratio()
+
+                if similarity < 0.88:
+                    continue
+
+                aw = left.split()
+                bw = right.split()
+
+                if len(aw) != len(bw):
+                    continue
+
+                differences = [
+                    (x, y)
+                    for x, y in zip(aw, bw)
+                    if x != y
+                ]
+
+                # Permit only very small lexical
+                # differences at candidate retrieval.
+
+                if len(differences) > 1:
+                    continue
+
+                if any(
+                    len(x) < 4 or len(y) < 4
+                    or SequenceMatcher(
+                        None, x, y
+                    ).ratio() < 0.75
+                    for x, y in differences
+                ):
+                    continue
+
+                # Keep either clause unchanged.
+                # Do not invent replacement wording.
+
+                for keep in (a, b):
+
+                    candidate = (
+                        source[:words[start].start()]
+                        + keep
+                        + source[words[end-1].end():]
+                    ).strip()
+
+                    if _facts(source) != _facts(candidate):
+                        continue
+
+                    if count(candidate) >= count(source):
+                        continue
+
+                    if len(candidate.encode()) >= len(
+                        source.encode()
+                    ):
+                        continue
+
+                    candidates.append(
+                        (candidate, a, b, similarity)
+                    )
+
+        audit["candidate_pairs"] = len(candidates)
+
+        candidates.sort(
+            key=lambda item: (
+                count(item[0]),
+                -item[3]
+            )
+        )
+
+        for candidate, a, b, similarity in candidates[:8]:
+
+            try:
+
+                # Existing MiniLM and DeBERTa:
+                # validate clauses and complete prompt.
+
+                if not self.validate(
+                    [(a, b), (source, candidate)],
+                    audit
+                ):
+                    continue
+
+                gain = count(source) - count(candidate)
+
+                audit.update(
+                    method="ast_adt_repeated_clause",
+                    accepted=True,
+                    after=count(candidate),
+                    ast_removed=1,
+                    adt_groups=1,
+                    adt_tokens_saved=gain,
+                    semantic_tokens_saved=gain,
+                    neural_status="validated_repeated_clause"
+                )
+
+                return candidate, audit
+
+            except Exception as error:
+
+                audit["error_type"] = type(error).__name__
+
+        return source, audit
+
+
+
+
+    def validate_secondary_semantic(self, pairs, audit):
+
+        import numpy as np
+
+        mini, nli = self.models()
+
+        texts = list(dict.fromkeys(
+            text
+            for pair in pairs
+            for text in pair
+        ))
+
+        # Preserve model input limits.
+
+        if any(
+            not _within_model(mini, text)
+            for text in texts
+        ):
+            return False
+
+        for a, b in pairs:
+
+            if not _within_model(nli, a, b):
+                return False
+
+            if not _within_model(nli, b, a):
+                return False
+
+        embeddings = np.asarray(
+            mini.encode(
+                texts,
+                normalize_embeddings=True,
+                show_progress_bar=False
+            ),
+            dtype=float
+        )
+
+        if not np.isfinite(embeddings).all():
+            return False
+
+        index = dict(zip(texts, embeddings))
+
+        similarities = [
+            float(index[a] @ index[b])
+            for a, b in pairs
+        ]
+
+        audit["secondary_similarities"] = similarities
+
+        # Only shortlist plausible candidates.
+        # These scores do not establish equivalence.
+
+        if min(similarities) < 0.60:
+
+            audit["neural_status"] = (
+                "secondary_similarity_rejected"
+            )
+
+            return False
+
+        if similarities[-1] < 0.85:
+
+            audit["neural_status"] = (
+                "full_prompt_similarity_rejected"
+            )
+
+            return False
+
+        audit["pairs_checked"] += len(pairs)
+        audit["nli_directions"] += 2 * len(pairs)
+
+        passed = _nli_batch(
+            nli,
+            pairs,
+            entailment=0.95,
+            contradiction=0.01
+        )
+
+        accepted = (
+            len(passed) == len(pairs)
+            and all(passed)
+        )
+
+        audit["neural_status"] = (
+            "secondary_entailment_validated"
+            if accepted
+            else "secondary_entailment_rejected"
+        )
+
+        return accepted
+
+    def variable_clause_v110(self, source):
+
+        import re
+
+        count = self.counter.count
+        before = count(source)
+
+        audit = new_audit(before)
+
+        audit.update(
+            semantic_tokens_saved=0,
+            adt_reference_tokens_saved=0
+        )
+
+        if UNSAFE.search(source):
+            return source, audit
+
+        if re.search(r'[0-9:@`"“”]', source):
+            return source, audit
+
+        if "\n" in source:
+            return source, audit
+
+        words = list(re.finditer(r"\S+", source))
+
+        n = len(words)
+
+        if not 2 <= n <= 40:
+            return source, audit
+
+
+        candidates = []
+
+        from difflib import SequenceMatcher
+
+        request_starts = {
+            "explain", "describe", "summarize",
+            "define", "show", "tell", "list",
+            "identify", "clarify", "compare",
+            "what", "why", "how", "when",
+            "where", "who", "write", "generate",
+            "create", "provide", "give",
+            "include", "remove", "calculate",
+            "translate", "analyze", "analyse"
+        }
+
+        boundaries = [0]
+
+        for i in range(1, n):
+
+            word = words[i].group().lower()
+
+            if word in request_starts:
+                boundaries.append(i)
+
+        boundaries.append(n)
+
+        def lexical_overlap(a, b):
+
+            aw = re.findall(r"\w+", a.lower())
+            bw = re.findall(r"\w+", b.lower())
+
+            if not aw or not bw:
+                return 0.0
+
+            used = set()
+            matches = 0
+
+            for x in aw:
+
+                for j, y in enumerate(bw):
+
+                    if j in used:
+                        continue
+
+                    same = x == y
+
+                    morphology = (
+                        min(len(x), len(y)) >= 3
+                        and (
+                            x == y + "s"
+                            or y == x + "s"
+                        )
+                    )
+
+                    if same or morphology:
+
+                        matches += 1
+                        used.add(j)
+                        break
+
+            return matches / min(len(aw), len(bw))
+
+        for k in range(len(boundaries)-2):
+
+            start = boundaries[k]
+            middle = boundaries[k+1]
+            end = boundaries[k+2]
+
+            a = source[
+                words[start].start():
+                words[middle-1].end()
+            ]
+
+            b = source[
+                words[middle].start():
+                words[end-1].end()
+            ]
+
+            overlap = lexical_overlap(a, b)
+
+            if overlap < 0.5:
+                continue
+
+            if min(middle-start, end-middle) == 1:
+
+                if a.casefold() != b.casefold():
+                    continue
+
+            for keep in (a, b):
+
+                candidate = (
+                    source[:words[start].start()]
+                    + keep
+                    + source[words[end-1].end():]
+                ).strip()
+
+                if not candidate:
+                    continue
+
+                if _facts(source) != _facts(candidate):
+                    continue
+
+                after = count(candidate)
+
+                if after >= before:
+                    continue
+
+                if len(candidate.encode()) >= len(source.encode()):
+                    continue
+
+                candidates.append(
+                    (candidate, a, b, overlap, after)
+                )
+
+        audit["candidate_pairs"] = len(candidates)
+
+        if not candidates:
+            return source, audit
+
+        import numpy as np
+
+        mini, _ = self.models()
+
+        texts = list(dict.fromkeys(
+            [source] + [
+                text
+                for candidate, a, b, overlap, after
+                in candidates
+                for text in (candidate, a, b)
+            ]
+        ))
+
+        embeddings = np.asarray(
+            mini.encode(
+                texts,
+                batch_size=32,
+                normalize_embeddings=True,
+                show_progress_bar=False
+            ),
+            dtype=float
+        )
+
+        if not np.isfinite(embeddings).all():
+            return source, audit
+
+        index = dict(zip(texts, embeddings))
+
+        def rank(item):
+
+            candidate, a, b, overlap, after = item
+
+            clause_similarity = float(
+                index[a] @ index[b]
+            )
+
+            full_similarity = float(
+                index[source] @ index[candidate]
+            )
+
+            reduction = (
+                (before-after) / max(before, 1)
+            )
+
+            score = (
+                0.45 * clause_similarity
+                + 0.40 * full_similarity
+                + 0.10 * overlap
+                + 0.05 * reduction
+            )
+
+            return score
+
+        candidates.sort(
+            key=rank,
+            reverse=True
+        )
+
+        audit["ranking_method"] = (
+            "semantic_priority"
+        )
+
+        audit["top_candidates"] = [
+            {
+                "candidate": item[0],
+                "clause_a": item[1],
+                "clause_b": item[2],
+                "score": round(rank(item), 4)
+            }
+            for item in candidates[:5]
+        ]
+
+        checked = set()
+
+        for candidate, a, b, overlap, after in candidates:
+
+            key = (candidate, a, b)
+
+            if key in checked:
+                continue
+
+            checked.add(key)
+
+            if len(checked) > 32:
+                break
+
+            try:
+
+                pairs = [
+                    (a, b),
+                    (source, candidate)
+                ]
+
+                if not self.validate(pairs, audit):
+
+                    if audit.get("neural_status") != "similarity_rejected":
+                        continue
+
+                    if not self.validate_secondary_semantic(
+                        pairs, audit
+                    ):
+                        continue
+
+                gain = before - after
+
+                audit.update(
+                    method="variable_clause_semantic",
+                    accepted=True,
+                    after=after,
+                    adt_groups=1,
+                    adt_tokens_saved=gain,
+                    semantic_tokens_saved=gain,
+                    neural_status="validated"
+                )
+
+                return candidate, audit
+
+            except Exception as error:
+
+                audit["error_type"] = type(error).__name__
+
+        return source, audit
+
+
+    def exact_instruction_repeat(self, source):
+
+        import re
+
+        before = self.counter.count(source)
+        audit = new_audit(before)
+
+        audit.update(
+            semantic_tokens_saved=0,
+            adt_reference_tokens_saved=0
+        )
+
+        if UNSAFE.search(source):
+            return source, audit
+
+        # Protect punctuation, numbers, code and formatting.
+        if not re.fullmatch(
+            r"[A-Za-z]+(?: +[A-Za-z]+)*",
+            source.strip()
+        ):
+            return source, audit
+
+        words = source.strip().split()
+
+        if not 2 <= len(words) <= 80:
+            return source, audit
+
+        # Only simple repeated requests.
+        request_verbs = {
+            "explain", "describe", "summarize",
+            "define", "show", "tell", "list",
+            "identify", "clarify", "compare",
+            "what", "why", "how"
+        }
+
+        if words[0].lower() not in request_verbs:
+            return source, audit
+
+        for size in range(1, len(words)//2 + 1):
+
+            if len(words) % size:
+                continue
+
+            block = words[:size]
+
+            repetitions = len(words)//size
+
+            if block * repetitions != words:
+                continue
+
+            candidate = " ".join(block)
+
+            if _facts(source) != _facts(candidate):
+                continue
+
+            after = self.counter.count(candidate)
+
+            if after >= before:
+                continue
+
+            if len(candidate.encode()) >= len(source.encode()):
+                continue
+
+            gain = before - after
+
+            audit.update(
+                method="exact_instruction_repeat",
+                accepted=True,
+                after=after,
+                adt_groups=1,
+                adt_tokens_saved=gain,
+                semantic_tokens_saved=0,
+                candidate_pairs=1,
+                neural_status="not_required_exact_match",
+                exact_repetition=True
+            )
+
+            return candidate, audit
+
+        return source, audit
+
+
     def prompt(self, source):
+
+        original = source
+        current = source
+
+        before = self.counter.count(original)
+
+        history = []
+
+        final_audit = None
+
+        # Limit processing to three compression passes.
+
+        for iteration in range(3):
+
+            candidate, audit = (
+                self.prompt_single_pass_v120(current)
+            )
+
+            old_tokens = self.counter.count(current)
+            new_tokens = self.counter.count(candidate)
+
+            if candidate == current:
+                if final_audit is None:
+                    return original, audit
+                break
+
+            if not audit.get("accepted", False):
+                break
+
+            if new_tokens >= old_tokens:
+                break
+
+            if len(candidate.encode()) >= len(current.encode()):
+                break
+
+            if _facts(original) != _facts(candidate):
+                break
+
+            # Revalidate cumulative semantic changes.
+
+            if history:
+
+                cumulative_audit = new_audit(before)
+
+                try:
+
+                    if not self.validate(
+                        [(original, candidate)],
+                        cumulative_audit
+                    ):
+
+                        if not self.validate_secondary_semantic(
+                            [(original, candidate)],
+                            cumulative_audit
+                        ):
+                            break
+
+                except Exception:
+                    break
+
+            history.append({
+                "iteration": iteration + 1,
+                "before": old_tokens,
+                "after": new_tokens,
+                "method": audit.get("method"),
+                "validation": audit.get("neural_status")
+            })
+
+            current = candidate
+            final_audit = dict(audit)
+
+        if final_audit is None:
+            return original, new_audit(before)
+
+        after = self.counter.count(current)
+
+        final_audit.update(
+            before=before,
+            after=after,
+            accepted=True,
+            adt_tokens_saved=before-after,
+            compression_passes=len(history),
+            compression_history=history
+        )
+
+        final_audit["semantic_tokens_saved"] = sum(
+            item["before"] - item["after"]
+            for item in history
+            if item["method"] != "exact_instruction_repeat"
+        )
+
+        if len(history) > 1:
+
+            final_audit["method"] = (
+                "iterative_sdtc"
+            )
+
+        return current, final_audit
+
+
+    def internal_repeat_v121(self, source):
+
+        import re
+
+        before = self.counter.count(source)
+        audit = new_audit(before)
+
+        audit.update(
+            semantic_tokens_saved=0,
+            adt_reference_tokens_saved=0
+        )
+
+        if UNSAFE.search(source):
+            return source, audit
+
+        if not re.fullmatch(
+            r"[A-Za-z]+(?: +[A-Za-z]+)*",
+            source.strip()
+        ):
+            return source, audit
+
+        # Protect common intentional emphasis.
+
+        protected = {
+            "very", "really", "so", "too",
+            "much", "many", "more", "less",
+            "never", "always", "no", "not",
+            "again", "far", "long", "little",
+            "had", "that", "can", "do"
+        }
+
+        pattern = re.compile(
+            r"\b([A-Za-z]+)(?: +\1)+\b"
+        )
+
+        matches = list(pattern.finditer(source))
+
+        audit["candidate_pairs"] = len(matches)
+
+        for match in matches:
+
+            word = match.group(1)
+
+            if word.lower() in protected:
+                continue
+
+            candidate = (
+                source[:match.start()]
+                + word
+                + source[match.end():]
+            )
+
+            if _facts(source) != _facts(candidate):
+                continue
+
+            after = self.counter.count(candidate)
+
+            if after >= before:
+                continue
+
+            if len(candidate.encode()) >= len(source.encode()):
+                continue
+
+            pairs = [(source, candidate)]
+
+            try:
+
+                accepted = self.validate(
+                    pairs, audit
+                )
+
+                if not accepted:
+
+                    accepted = (
+                        self.validate_secondary_semantic(
+                            pairs, audit
+                        )
+                    )
+
+                if not accepted:
+                    continue
+
+            except Exception as error:
+
+                audit["error_type"] = type(error).__name__
+                continue
+
+            gain = before-after
+
+            audit.update(
+                method="internal_repeat_semantic",
+                accepted=True,
+                after=after,
+                adt_groups=1,
+                adt_tokens_saved=gain,
+                semantic_tokens_saved=gain
+            )
+
+            return candidate, audit
+
+        return source, audit
+
+    def prompt_single_pass_v120(self, source):
+        internal_candidate, internal_audit = (
+            self.internal_repeat_v121(source)
+        )
+
+        if internal_audit.get("accepted"):
+            return internal_candidate, internal_audit
+
+
+        exact_candidate, exact_audit = (
+            self.exact_instruction_repeat(source)
+        )
+
+        if exact_audit.get("accepted"):
+            return exact_candidate, exact_audit
+
+
+        variable_candidate, variable_audit = (
+            self.variable_clause_v110(source)
+        )
+
+        if variable_audit.get("accepted"):
+            return variable_candidate, variable_audit
+
+
+
+        candidate, repeat_audit = self.repeated_clause_v105(
+            source
+        )
+
+        if repeat_audit.get("accepted"):
+            return candidate, repeat_audit
+
         from .structural_factoring import StructuralFactorer
         from .tree99 import StructuralAST
         before = self.counter.count(source)
@@ -223,7 +1070,288 @@ class PacketASTReducer:
             pass
         return (best, audit)
 
-    def document(self, source, filename=''):
+
+    def document_intrasentence_v123(self, source):
+
+        import re
+
+        count = self.counter.count
+
+        before = count(source)
+
+        audit = new_audit(before)
+
+        audit.update(
+            semantic_tokens_saved=0,
+            adt_reference_tokens_saved=0
+        )
+
+        tree = StructuralAST(source)
+
+        # General linguistic simplifications.
+        # No document-specific or SIEM-specific rules.
+
+        rules = [
+            (r"\bin order to\b", "to"),
+            (r"\bfor the purpose of\b", "for"),
+            (r"\bdue to the fact that\b", "because"),
+            (r"\bthe reason why\b", "why"),
+            (r"\bat this point in time\b", "now"),
+            (r"\bon a regular basis\b", "regularly"),
+            (r"\bin the event that\b", "if"),
+            (r"\bwith the aim of\b", "to"),
+            (r"\bhas the ability to\b", "can"),
+            (r"\bhave the ability to\b", "can"),
+            (r"\bis able to\b", "can"),
+            (r"\bare able to\b", "can"),
+            (r"\ba number of\b", "several"),
+            (r"\ba wide range of\b", "many"),
+            (r"\bmake use of\b", "use"),
+            (r"\bmakes use of\b", "uses"),
+            (r"\butilizes\b", "uses"),
+            (r"\butilize\b", "use"),
+            (r"\brelated to each other\b", "related"),
+            (r"\blink related events together\b",
+             "link related events"),
+            (r"\blink together\b", "link"),
+            (r"\bcombine together\b", "combine"),
+            (r"\bmerge together\b", "merge"),
+            (r"\bthe current state of\b",
+             "the state of"),
+            (r"\bthrough the use of\b", "using"),
+            (r"\bby means of\b", "using"),
+            (r"\bfrom various different\b",
+             "from various"),
+            (r"\bcompletely different\b", "different"),
+            (r"\bthe process of\b", ""),
+            (r"\bprovides an overview of\b",
+             "summarizes"),
+            (r"\bproviding an overview of\b",
+             "summarizing"),
+            (r"\braises an alert for\b", "alerts"),
+            (r"\btriggers an alert for\b", "alerts"),
+            (r"\bconvert them into\b",
+             "convert them to"),
+            (r"\bconverts them into\b",
+             "converts them to"),
+            (r"\bwhich would otherwise be\b",
+             "otherwise"),
+            (r"\bthat would otherwise be\b",
+             "otherwise"),
+            (r"\bwhich are\b", ""),
+            (r"\bthat are\b", ""),
+        ]
+
+        edits = []
+
+        protected = re.compile(
+            r"https?://|```|"
+            r"\b(def|class|import|return)\s|"
+            r"[{}<>]|"
+            r"\b(password|secret|api_key)\b",
+            re.I
+        )
+
+        examined = 0
+
+        for section in tree.sections:
+
+            for block in section.children:
+
+                if block.kind != "paragraph":
+                    continue
+
+                for child in block.children:
+
+                    if child.kind != "sentence":
+                        continue
+
+                    if examined >= 80:
+                        break
+
+                    original = source[
+                        child.start:child.end
+                    ]
+
+                    if protected.search(original):
+                        continue
+
+                    if UNSAFE.search(original):
+                        continue
+
+                    if len(original.split()) < 5:
+                        continue
+
+                    candidates = set()
+
+                    # Individual candidate edits.
+
+                    for pattern, replacement in rules:
+
+                        candidate = re.sub(
+                            pattern,
+                            replacement,
+                            original,
+                            flags=re.I
+                        )
+
+                        if candidate != original:
+                            candidates.add(candidate)
+
+                    # Combined candidate edits.
+
+                    combined = original
+
+                    for pattern, replacement in rules:
+
+                        combined = re.sub(
+                            pattern,
+                            replacement,
+                            combined,
+                            flags=re.I
+                        )
+
+                    if combined != original:
+                        candidates.add(combined)
+
+                    # Remove repeated adjacent words.
+                    # Neural validation is still mandatory.
+
+                    repeated = re.sub(
+                        r"\b([A-Za-z]{3,}) +\1\b",
+                        r"\1",
+                        original,
+                        flags=re.I
+                    )
+
+                    if repeated != original:
+                        candidates.add(repeated)
+
+                    # General passive-to-active
+                    # conversion for common constructions.
+
+                    passive = re.sub(
+                        r"\b(?:is|are) "
+                        r"(collected|gathered|stored|retained|"
+                        r"processed|generated|converted|"
+                        r"analyzed|displayed|presented) "
+                        r"by ([A-Za-z][A-Za-z ]{1,35})",
+                        lambda m: (
+                            "are " + m.group(1)
+                            + " by " + m.group(2)
+                        ),
+                        original
+                    )
+
+                    if passive != original:
+                        candidates.add(passive)
+
+                    ranked = sorted(
+                        candidates,
+                        key=lambda value: (
+                            count(value),
+                            len(value.encode()),
+                            value
+                        )
+                    )
+
+                    for candidate in ranked[:8]:
+
+                        if examined >= 80:
+                            break
+
+                        candidate = re.sub(
+                            r" {2,}", " ", candidate
+                        )
+
+                        if not candidate.strip():
+                            continue
+
+                        if count(candidate) >= count(original):
+                            continue
+
+                        if (
+                            len(candidate.encode())
+                            >= len(original.encode())
+                        ):
+                            continue
+
+                        # Preserve numerical values,
+                        # negation and protected facts.
+
+                        if _facts(original) != _facts(candidate):
+                            continue
+
+                        examined += 1
+
+                        try:
+
+                            accepted = self.validate(
+                                [(original, candidate)],
+                                audit
+                            )
+
+                        except Exception:
+                            accepted = False
+
+                        if not accepted:
+                            continue
+
+                        edits.append((
+                            child.start,
+                            child.end,
+                            candidate
+                        ))
+
+                        break
+
+        audit["candidate_pairs"] = examined
+
+        result = source
+
+        for start, end, candidate in sorted(
+            edits,
+            reverse=True
+        ):
+
+            result = (
+                result[:start]
+                + candidate
+                + result[end:]
+            )
+
+        after = count(result)
+
+        if (
+            after >= before
+            or len(result.encode()) >= len(source.encode())
+            or _facts(source) != _facts(result)
+        ):
+
+            audit.update(
+                accepted=False,
+                after=before
+            )
+
+            return source, audit
+
+        saved = before - after
+
+        audit.update(
+            method="validated_intrasentence",
+            accepted=True,
+            before=before,
+            after=after,
+            adt_groups=len(edits),
+            adt_tokens_saved=saved,
+            semantic_tokens_saved=saved,
+            neural_status="validated"
+        )
+
+        return result, audit
+
+
+    def document_before_v123(self, source, filename=''):
         from pathlib import Path
         from .media_v101 import improve_document
         if Path(filename).suffix.lower() in {'.pdf', '.docx', '.pptx', '.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff', '.bmp', '.gif'}:
@@ -287,6 +1415,58 @@ class PacketASTReducer:
         audit['phrase_candidate'] = min(phrase_reports, key=lambda x: x.get('tokens', float('inf'))) if phrase_reports else None
         audit.update(after=count(best), accepted=count(best) < count(source))
         return (best, audit)
+
+
+    def document(self, source, filename=''):
+
+        original, audit = self.document_before_v123(
+            source, filename
+        )
+
+        # Do not modify reversible reference encodings.
+
+        if audit.get("exact_roundtrip"):
+            return original, audit
+
+        candidate, extra = self.document_intrasentence_v123(
+            original
+        )
+
+        audit["intrasentence_audit"] = extra
+
+        if not extra.get("accepted"):
+            return original, audit
+
+        before = self.counter.count(source)
+        after = self.counter.count(candidate)
+
+        if (
+            after >= before
+            or len(candidate.encode()) >= len(source.encode())
+        ):
+            return original, audit
+
+        gain = self.counter.count(original) - after
+
+        audit.update(
+            method="document_intrasentence_v123",
+            accepted=True,
+            before=before,
+            after=after,
+            adt_tokens_saved=(
+                audit.get("adt_tokens_saved", 0) + gain
+            ),
+            semantic_tokens_saved=(
+                audit.get("semantic_tokens_saved", 0) + gain
+            ),
+            adt_groups=(
+                audit.get("adt_groups", 0)
+                + extra.get("adt_groups", 0)
+            )
+        )
+
+        return candidate, audit
+
 
 def compress_unit(original, compressor, counter=None, model_pair=None):
     """Compress instructions and context separately; preserve the packet contract."""

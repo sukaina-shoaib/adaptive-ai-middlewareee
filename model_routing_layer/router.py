@@ -22,7 +22,16 @@ class ModelRouter:
                 raise ValueError('Empty prompt')
             if 'image' in types and len(set(types)) > 1:
                 raise ValueError('Mixed image/text atomic group needs a multimodal workflow')
-            if 'image' in types:
+            if unit.get('input_images'):
+                if 'image' in types:
+                    raise ValueError(
+                        'Visual input editing is not supported by this route'
+                    )
+                provider = 'gemini'
+                model = os.getenv(
+                    'VISION_MODEL', 'gemini-2.5-flash'
+                )
+            elif 'image' in types:
                 provider, model = 'cloudflare', os.getenv('IMAGE_MODEL','@cf/black-forest-labs/flux-1-schnell')
             elif 'code' in types or 'diagram' in types:
                 provider, model = 'groq', os.getenv('CODE_MODEL','openai/gpt-oss-120b')
