@@ -8,3 +8,7 @@ __pycache__/
 *.npy
 parser_models/
 *backup*/
+
+# Final production models
+!intelligence_layer/trained_model/final_v39/encoder/model.onnx
+!intelligence_layer/trained_model/final_v39/model.joblib

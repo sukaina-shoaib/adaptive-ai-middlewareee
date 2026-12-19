@@ -1,0 +1,2 @@
+intent_detection_layer/intelligence_layer/trained_model/final_v39/encoder/model.onnx filter=lfs diff=lfs merge=lfs -text
+intent_detection_layer/intelligence_layer/trained_model/final_v39/model.joblib filter=lfs diff=lfs merge=lfs -text
