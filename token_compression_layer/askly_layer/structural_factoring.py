@@ -39,10 +39,10 @@ class StructuralFactorer:
         nlp = StructuralFactorer._parser
         tree = StructuralAST(source)
         candidates = []
+        groups = defaultdict(list)
         for block in tree.blocks():
             if block.kind != 'paragraph':
                 continue
-            groups = defaultdict(list)
             for node in block.children:
                 if node.kind != 'sentence':
                     continue
@@ -80,31 +80,294 @@ class StructuralFactorer:
                 if any((token.pos_ == 'PRON' for token in doc)):
                     continue
                 groups[predicate].append((node.start, node.end, subject_text))
-            for predicate, members in groups.items():
-                members.sort()
-                if len(members) < 2:
-                    continue
-                if any((source[a[1]:b[0]].strip() for a, b in zip(members, members[1:]))):
-                    continue
-                subjects = [member[2] for member in members]
-                if len(set(subjects)) != len(subjects):
-                    continue
-                normalized = [subjects[0]]
-                for subject in subjects[1:]:
-                    parsed = nlp(subject)
-                    if len(parsed) and parsed[0].pos_ == 'DET':
-                        subject = subject[0].lower() + subject[1:]
-                    normalized.append(subject)
-                coordinated = ', '.join(normalized[:-1]) + ' and ' + normalized[-1]
-                merged = coordinated + ' ' + predicate.split(' ', 1)[0] + ' each ' + predicate.split(' ', 1)[1]
-                candidate = source[:members[0][0]] + merged + source[members[-1][1]:]
-                gain = self.count(source) - self.count(candidate)
-                if gain > 0 and len(candidate.encode()) < len(source.encode()):
-                    candidates.append((gain, candidate))
+        for predicate, members in groups.items():
+            members.sort()
+            if len(members) < 2:
+                continue
+            if any((source[a[1]:b[0]].strip() for a, b in zip(members, members[1:]))):
+                continue
+            subjects = [member[2] for member in members]
+            if len(set(subjects)) != len(subjects):
+                continue
+            normalized = [subjects[0]]
+            for subject in subjects[1:]:
+                parsed = nlp(subject)
+                if len(parsed) and parsed[0].pos_ == 'DET':
+                    subject = subject[0].lower() + subject[1:]
+                normalized.append(subject)
+            coordinated = ', '.join(normalized[:-1]) + ' and ' + normalized[-1]
+            merged = coordinated + ' ' + predicate.split(' ', 1)[0] + ' each ' + predicate.split(' ', 1)[1]
+            candidate = source[:members[0][0]] + merged + source[members[-1][1]:]
+            gain = self.count(source) - self.count(candidate)
+            if gain > 0 and len(candidate.encode()) < len(source.encode()):
+                candidates.append((gain, candidate))
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates[:12]
 
+
+    def imperative_candidates(self, source):
+        """Factor shared instructions around varying noun subtrees."""
+        import spacy
+
+        if not hasattr(StructuralFactorer, "_parser"):
+            StructuralFactorer._parser = spacy.load("en_core_web_sm")
+
+        nlp = self._parser
+        groups = defaultdict(list)
+
+        for block in StructuralAST(source).blocks():
+            if block.kind != "paragraph":
+                continue
+
+            for node in block.children:
+                if node.kind != "sentence":
+                    continue
+
+                sentence = source[node.start:node.end]
+                doc = nlp(sentence)
+
+                roots = [t for t in doc if t.dep_ == "ROOT"]
+
+                if len(roots) != 1:
+                    continue
+
+                root = roots[0]
+
+                if root.pos_ != "VERB" or root.tag_ != "VB":
+                    continue
+
+                if any(t.dep_ == "neg" for t in doc):
+                    continue
+
+                if any(t.dep_ == "nsubj" for t in root.children):
+                    continue
+
+                for chunk in doc.noun_chunks:
+                    if chunk.start <= root.i:
+                        continue
+
+                    if any(
+                        t.pos_ in {"PRON", "NUM", "CCONJ"}
+                        for t in chunk
+                    ):
+                        continue
+
+                    prefix = sentence[:chunk.start_char]
+                    suffix = sentence[chunk.end_char:]
+
+                    groups[(prefix, suffix)].append(
+                        (node.start, node.end, chunk.text, sentence)
+                    )
+
+        candidates = []
+
+        contiguous_groups = []
+
+        for key, rows in groups.items():
+            rows.sort()
+            run = []
+
+            for row in rows:
+                if run and source[run[-1][1]:row[0]].strip():
+                    if len(run) >= 2:
+                        contiguous_groups.append((key, run))
+                    run = []
+
+                run.append(row)
+
+            if len(run) >= 2:
+                contiguous_groups.append((key, run))
+
+        for (prefix, suffix), rows in contiguous_groups:
+
+            if len(rows) < 2:
+                continue
+
+            if any(
+                source[a[1]:b[0]].strip()
+                for a, b in zip(rows, rows[1:])
+            ):
+                continue
+
+            values = [row[2] for row in rows]
+
+            if len(set(values)) != len(values):
+                continue
+
+            joined = ", ".join(values[:-1]) + " and " + values[-1]
+
+            merged = prefix + joined + suffix
+
+            if suffix.endswith("."):
+                merged = merged[:-1] + " for each."
+
+
+            candidate = (
+                source[:rows[0][0]]
+                + merged
+                + source[rows[-1][1]:]
+            )
+
+            gain = self.count(source) - self.count(candidate)
+
+            if gain <= 0:
+                continue
+
+            if len(candidate.encode()) >= len(source.encode()):
+                continue
+
+            candidates.append({
+                "text": candidate,
+                "merged": merged,
+                "originals": [row[3] for row in rows],
+                "expanded": [
+                    prefix + value + suffix
+                    for value in values
+                ],
+                "gain": gain
+            })
+
+        return sorted(
+            candidates,
+            key=lambda item: item["gain"],
+            reverse=True
+        )
+
+
+    def compress_imperative(self, source):
+        import numpy as np
+        from torch.nn import Identity
+        from .neural_factoring import _labels
+
+        candidates = self.imperative_candidates(source)
+
+        audit = {
+            "structural_candidates": len(candidates),
+            "structural_accepted": 0,
+            "propositions_checked": 0,
+            "status": "no_candidates"
+        }
+
+        if not candidates:
+            return source, audit
+
+        try:
+            mini, nli = self.reducer.models()
+            ent, con = _labels(nli)
+
+            for item in candidates[:12]:
+                candidate = item["text"]
+
+                # Verify that every original instruction is retained.
+                if item["originals"] != item["expanded"]:
+                    audit["status"] = "coverage_rejected"
+                    continue
+
+                if not all(
+                    _within_model(mini, text)
+                    for text in [source, candidate]
+                ):
+                    continue
+
+                merged = item["merged"]
+                originals = item["originals"]
+
+                texts = [merged] + originals
+
+                if not all(_within_model(mini, t) for t in texts):
+                    continue
+
+                vectors = embeddings(mini, texts)
+
+                scores = [
+                    float(vectors[merged] @ vectors[original])
+                    for original in originals
+                ]
+
+                similarity = min(scores)
+
+                audit["instruction_similarities"] = scores
+
+                # Similarity measures relevance, not equivalence.
+                # Structural coverage and NLI remain mandatory.
+                if not np.isfinite(scores).all():
+                    audit["status"] = "similarity_invalid"
+                    continue
+
+                if similarity < 0.75:
+                    audit["status"] = "similarity_rejected"
+                    continue
+
+                pairs = [
+                    (item["merged"], original)
+                    for original in item["originals"]
+                ]
+
+                if not all(
+                    _within_model(nli, a, b)
+                    for a, b in pairs
+                ):
+                    continue
+
+                logits = np.asarray(
+                    nli.predict(
+                        pairs,
+                        activation_fn=Identity(),
+                        apply_softmax=False,
+                        show_progress_bar=False
+                    ),
+                    dtype=float
+                )
+
+                probabilities = np.exp(
+                    logits - logits.max(axis=1, keepdims=True)
+                )
+
+                probabilities /= probabilities.sum(
+                    axis=1, keepdims=True
+                )
+
+                audit["propositions_checked"] = len(pairs)
+
+                if not np.isfinite(probabilities).all():
+                    continue
+
+                if not all(
+                    row[ent] >= 0.95 and row[con] <= 0.01
+                    for row in probabilities
+                ):
+                    audit["status"] = "entailment_rejected"
+                    continue
+
+                audit.update(
+                    structural_accepted=1,
+                    tokens_saved=item["gain"],
+                    similarity=similarity,
+                    minimum_entailment=float(
+                        probabilities[:, ent].min()
+                    ),
+                    maximum_contradiction=float(
+                        probabilities[:, con].max()
+                    ),
+                    exact_proposition_coverage=True,
+                    status="structurally_validated",
+                    pattern="imperative_subtree"
+                )
+
+                return candidate, audit
+
+        except Exception as error:
+            audit["status"] = "fallback_original"
+            audit["error"] = repr(error)
+
+        return source, audit
+
     def compress(self, source):
+        candidate, audit = self.compress_imperative(source)
+
+        if audit.get("structural_accepted"):
+            return candidate, audit
+
         from collections import Counter
         import re
         from torch.nn import Identity
@@ -122,7 +385,9 @@ class StructuralFactorer:
             result = []
             for block in StructuralAST(text).blocks():
                 if block.kind != 'paragraph':
-                    result.append(normalize(text[block.start:block.end]))
+                    value = normalize(text[block.start:block.end])
+                    if value:
+                        result.append(value)
                     continue
                 for node in block.children:
                     sentence = text[node.start:node.end]
@@ -132,7 +397,14 @@ class StructuralFactorer:
                         result.append(normalize(sentence))
                         continue
                     root = roots[0]
-                    modals = [t for t in root.children if t.dep_ == 'aux' and t.tag_ == 'MD']
+                    # Detect modal auxiliaries even when the
+                    # dependency parser misidentifies the root.
+                    modals = [
+                        t for t in doc
+                        if t.dep_ == 'aux'
+                        and t.tag_ == 'MD'
+                        and t.head.pos_ == 'VERB'
+                    ]
                     if len(modals) != 1:
                         result.append(normalize(sentence))
                         continue

@@ -190,6 +190,25 @@ class PacketASTReducer:
         except Exception as error:
             audit['neural_status'] = 'fallback_original'
             audit['error'] = repr(error)
+        # Try semantic AST compression when structural factoring fails.
+        structural_audit = dict(audit)
+
+        try:
+            candidate, semantic_audit = self.semantic(source)
+
+            if (
+                semantic_audit.get('accepted', False)
+                and self.counter.count(candidate) < before
+                and len(candidate.encode()) < len(source.encode())
+            ):
+                semantic_audit['structural_attempt'] = structural_audit
+                return candidate, semantic_audit
+
+            audit['semantic_attempt'] = semantic_audit
+
+        except Exception as error:
+            audit['semantic_error'] = repr(error)
+
         return (source, audit)
 
     def _prompt_v104(self, source):
