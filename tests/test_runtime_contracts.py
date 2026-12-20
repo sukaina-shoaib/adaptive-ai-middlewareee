@@ -9,6 +9,7 @@ import copy
 import json
 import sys
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 # The runtime scripts are launched with runtime/ as their working directory.
@@ -25,7 +26,7 @@ from prompt_preview import (
     compressed_prompt_display_v108,
     readable_prompt_display_v110,
 )
-from pipeline_helpers import normalize_styles_v104, preserve_default_prompt_v104
+from pipeline_helpers import normalize_styles_v104, preserve_default_prompt_v104, prepare_confirmed_packet
 
 
 def packet(*units):
@@ -159,6 +160,81 @@ class DisplayAndStyleTests(unittest.TestCase):
         sample = packet(unit(prompt="optimized"))
         preserve_default_prompt_v104(sample, ["beginner"], "raw")
         self.assertEqual(sample["compression_units"][0]["prompt"], "optimized")
+
+
+
+class PreparePacketTests(unittest.TestCase):
+    """Test the handoff without running any model services."""
+
+    def request(self, sample, text="Explain the picture", types=None,
+                styles=None, payload=None):
+        """Make the small request object the gateway passes to the helper."""
+        return SimpleNamespace(
+            result={"compression_input": sample},
+            selection={
+                "selected_output_types": types or ["text"],
+                "styles": styles or ["beginner"],
+            },
+            context_decision={
+                "selected": [p["item_id"] for p in (payload or [])],
+                "payload": payload or [],
+            },
+            processed={"text": text},
+        )
+
+    def test_text_request_keeps_optimized_prompt(self):
+        ctx = self.request(packet(unit(prompt="Explain binary search clearly")))
+        result, notice = prepare_confirmed_packet(ctx)
+        self.assertEqual(result["compression_units"][0]["prompt"],
+                         "Explain binary search clearly")
+        self.assertEqual(notice, "")
+
+    def test_default_request_preserves_original_wording(self):
+        ctx = self.request(packet(unit(prompt="Model rephrasing")),
+                           text="Explain it naturally", styles=["default"])
+        result, notice = prepare_confirmed_packet(ctx)
+        self.assertEqual(result["compression_units"][0]["prompt"],
+                         "Explain it naturally")
+        self.assertEqual(notice, "")
+
+    def test_visual_input_uses_selected_image(self):
+        source = {"item_id": "picture1", "filename": "diagram.png",
+                  "text": "Visual attachment reference"}
+        ctx = self.request(packet(unit(prompt="Describe the diagram")),
+                           payload=[source])
+        result, _ = prepare_confirmed_packet(ctx)
+        group = result["compression_units"][0]
+        self.assertIn("Use the attached image as visual input.", group["prompt"])
+        self.assertIn("picture1", group["source_material"])
+        self.assertEqual(group["context"], {"picture1": {}})
+
+    def test_default_image_prompt_is_not_rewritten(self):
+        source = {"item_id": "picture1", "filename": "diagram.png",
+                  "text": "Visual attachment reference"}
+        ctx = self.request(packet(unit(prompt="Different prompt")),
+                           text="What is in this picture?",
+                           styles=["default"], payload=[source])
+        result, _ = prepare_confirmed_packet(ctx)
+        self.assertEqual(result["compression_units"][0]["prompt"],
+                         "What is in this picture?")
+
+    def test_document_prompt_is_not_duplicated(self):
+        source = {"item_id": "report1", "filename": "report.pdf",
+                  "text": "The full report"}
+        ctx = self.request(packet(unit(prompt="Summarize this report",
+                                      context={"report1": {}})), payload=[source])
+        result, _ = prepare_confirmed_packet(ctx)
+        group = result["compression_units"][0]
+        self.assertEqual(group["prompt"], "Summarize this report")
+        self.assertEqual(group["source_material"]["report1"]["text"], "The full report")
+        self.assertEqual(group["context"], {"report1": {}})
+
+    def test_mixed_output_types_remain_confirmed(self):
+        ctx = self.request(packet(unit(output_types=["text", "image"])),
+                           types=["text", "image"])
+        result, _ = prepare_confirmed_packet(ctx)
+        self.assertEqual(result["compression_units"][0]["output_types"],
+                         ["text", "image"])
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 These functions do not start any web services. Keep input validation,
 context selection rules, and image compression behavior unchanged.
 """
-from packet_boundary import BoundaryError
+from packet_boundary import BoundaryError, prepare_dispatch, confirmed_output_packet
 
 # Configure context selection for uploaded documents and earlier messages.
 def install_context_reference_v113(coordinator):
@@ -370,3 +370,62 @@ async def extract_document_v97(filename, raw):
         return original
 
 
+
+def prepare_confirmed_packet(c):
+    """Prepare a PE packet for compression without changing the user's choices.
+
+    1. Add current source references to an explanation request.
+    2. Convert task dependencies and attach the selected source material.
+    3. Check output types and preserve the Default/Natural prompt.
+    4. Remove full source objects from the small context field sent onward.
+
+    The input request context may contain private document text, so it is not logged.
+    """
+    packet = c.result['compression_input']
+    if c.context_decision.get('payload') and c.selection.get('selected_output_types') == ['text'] and (len(packet['compression_units']) == 1):
+        unit = packet['compression_units'][0]
+
+        selected_sources = c.context_decision.get('payload', [])
+
+        image_extensions = {
+            '.jpg', '.jpeg', '.png', '.webp',
+            '.bmp', '.gif', '.tif', '.tiff'
+        }
+
+        only_visual = (
+            bool(selected_sources)
+            and all(
+                Path(item.get('filename', '')).suffix.lower()
+                in image_extensions
+                for item in selected_sources
+            )
+        )
+
+
+        if only_visual:
+            styles = c.selection.get('styles', [])
+
+            if styles == ['default']:
+                unit['prompt'] = c.processed.get('text', '')
+            else:
+                optimized_prompt = str(
+                    unit.get('prompt', '')
+                ).strip()
+
+                if not optimized_prompt:
+                    optimized_prompt = c.processed.get('text', '')
+
+                unit['prompt'] = optimized_prompt
+                unit['prompt'] += '\nUse the attached image as visual input.'
+        else:
+            optimized_prompt = str(unit.get('prompt', '')).strip()
+            if not optimized_prompt:
+                optimized_prompt = c.processed.get('text', '')
+            unit['prompt'] = optimized_prompt
+        unit['context'] = {item['item_id']: {} for item in c.context_decision['payload']}
+    packet = prepare_dispatch(packet, c.context_decision)
+    packet = confirmed_output_packet(packet, c.selection, c.context_decision, c.processed['text'])
+    default_notice = preserve_default_prompt_v104(packet, c.selection.get('styles', []), c.processed['text'])
+    for unit in packet['compression_units']:
+        unit['context'] = {key: {} for key in unit.get('context', {})}
+    return packet, default_notice

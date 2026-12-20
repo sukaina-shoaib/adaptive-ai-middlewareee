@@ -111,7 +111,7 @@ def install_current_attachment_selection(coordinator):
 from pipeline_helpers import (
     install_context_reference_v113, install_source_metadata_v112,
     normalize_styles_v104, preserve_default_prompt_v104, guard_spelling_v106,
-    compress_visual_input,
+    compress_visual_input, prepare_confirmed_packet,
 )
 
 # Display helpers do not modify the compressed packet.
@@ -331,59 +331,8 @@ class FullPipelineOrchestrator(Orchestrator):
         stage = 'PE handoff'
         try:
 
-            packet = c.result['compression_input']
-            if c.context_decision.get('payload') and c.selection.get('selected_output_types') == ['text'] and (len(packet['compression_units']) == 1):
-                unit = packet['compression_units'][0]
-
-                selected_sources = c.context_decision.get('payload', [])
-
-                image_extensions = {
-                    '.jpg', '.jpeg', '.png', '.webp',
-                    '.bmp', '.gif', '.tif', '.tiff'
-                }
-
-                only_visual = (
-                    bool(selected_sources)
-                    and all(
-                        Path(item.get('filename', '')).suffix.lower()
-                        in image_extensions
-                        for item in selected_sources
-                    )
-                )
-
-
-                if only_visual:
-                    styles = c.selection.get('styles', [])
-
-                    if styles == ['default']:
-                        unit['prompt'] = c.processed.get('text', '')
-                    else:
-                        optimized_prompt = str(
-                            unit.get('prompt', '')
-                        ).strip()
-
-                        if not optimized_prompt:
-                            optimized_prompt = c.processed.get('text', '')
-
-                        unit['prompt'] = optimized_prompt
-                        unit['prompt'] += '\nUse the attached image as visual input.'
-                else:
-                    optimized_prompt = str(unit.get('prompt', '')).strip()
-                    if not optimized_prompt:
-                        optimized_prompt = c.processed.get('text', '')
-                    unit['prompt'] = optimized_prompt
-                unit['context'] = {item['item_id']: {} for item in c.context_decision['payload']}
-            packet = prepare_dispatch(packet, c.context_decision)
-            print(
-                "ASKLY_GROUPS_AFTER_PREPARE",
-                packet.get("compression_units", []),
-                flush=True
-            )
-
-            packet = confirmed_output_packet(packet, c.selection, c.context_decision, c.processed['text'])
-            default_notice = preserve_default_prompt_v104(packet, c.selection.get('styles', []), c.processed['text'])
-            for unit in packet['compression_units']:
-                unit['context'] = {key: {} for key in unit.get('context', {})}
+            # Prepare the confirmed packet before SDTC; see pipeline_helpers.py.
+            packet, default_notice = prepare_confirmed_packet(c)
             c.result['_live_progress'] = {
                 'stage': 'Prompt Engineering completed',
                 'optimized': [
