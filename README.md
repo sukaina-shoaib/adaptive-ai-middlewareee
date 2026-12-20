@@ -90,6 +90,19 @@ python -m uvicorn pipeline_bridge:app --app-dir runtime --host 0.0.0.0 --port 78
 Start and health-check the supporting services before opening the gateway.
 A successful Python import alone does not prove the model services are ready.
 
+## Fast regression tests (no GPU needed)
+
+Run these after changing packet handling, prompts, or helper modules:
+
+```bash
+python -m unittest discover -s tests -p test_runtime_contracts.py -v
+```
+
+The checks cover packet contracts, grouped dependencies, source selection,
+output-type confirmation, secure prompt previews, and Natural/Default handling.
+They use Python's built-in unittest library and do not call the AI providers.
+They do **not** replace a full browser test with the Kaggle services running.
+
 ## Safely editing the project
 
 1. Change one layer at a time; keep public JSON contracts and API paths stable.

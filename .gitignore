@@ -12,19 +12,13 @@ venv/
 
 
 # Python temporary files
-__pycache__/
-*.pyc
-.pytest_cache/
-.venv/
 
 # Secrets
-.env
 .env.*
 !.env.example
 
 # Runtime databases
 *.sqlite
-*.sqlite3
 *.sqlite-wal
 *.sqlite-shm
 

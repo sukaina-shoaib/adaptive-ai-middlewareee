@@ -137,15 +137,6 @@ class FullPipelineOrchestrator(Orchestrator):
             # User confirmation determines which prompt is used.
             c.processed['text'] = proposed
 
-            print(
-                "ASKLY_SPELLING_ORIGINAL:", original,
-                flush=True
-            )
-
-            print(
-                "ASKLY_SPELLING_SUGGESTION:", proposed,
-                flush=True
-            )
         result = await super().detect(c)
 
         import os
@@ -339,22 +330,6 @@ class FullPipelineOrchestrator(Orchestrator):
             return initial
         stage = 'PE handoff'
         try:
-
-            print("ASKLY_PE_SELECTION", c.selection, flush=True)
-
-            print(
-                "ASKLY_PE_RAW_GROUPS",
-                c.result.get("routing_groups", []),
-                flush=True
-            )
-
-            print(
-                "ASKLY_PE_COMPRESSION_UNITS",
-                c.result.get(
-                    "compression_input", {}
-                ).get("compression_units", []),
-                flush=True
-            )
 
             packet = c.result['compression_input']
             if c.context_decision.get('payload') and c.selection.get('selected_output_types') == ['text'] and (len(packet['compression_units']) == 1):
