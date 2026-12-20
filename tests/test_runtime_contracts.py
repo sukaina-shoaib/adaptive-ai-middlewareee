@@ -268,7 +268,9 @@ class PublicProgressTests(unittest.TestCase):
         self.assertEqual(result["totals"]["before"], 100)
         self.assertEqual(result["totals"]["after"], 90)
         self.assertNotIn("secret", str(result))
-        self.assertNotIn("100", str(result))
+        self.assertNotIn("Selected source material", str(result))
+        self.assertNotIn("compressed", result)
+        # Numeric counts are intentionally shown in live compression metrics.
 
     def test_routing_metadata_is_not_sent(self):
         progress = {
