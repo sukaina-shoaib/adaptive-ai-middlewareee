@@ -1,22 +1,31 @@
 # Askly frontend
 
-The browser interface uses plain HTML, CSS and JavaScript.
+Askly uses plain HTML, CSS and JavaScript. No React, npm, or frontend build
+tool is required.
 
-- index.html: page structure, sidebar, chat and composer.
-- style.css: main visual styles.
-- api.js: requests to the backend.
-- app.js: base chat application.
-- runtime/chat_extensions.js: active chat and response behavior.
-- runtime/responsive.css and comparison_layout.css: layout overrides.
-- runtime/responsive.js: math rendering and responsive style installation.
-- runtime/comparison_layout.js: installs comparison styles.
-- runtime/pipeline_progress.js: live pipeline progress.
-- runtime/final_metrics.js: compression measurements.
-- runtime/markdown_render.js and markdown_fallback.js: response formatting.
-- runtime/spelling_control.js: spelling controls.
-- runtime/vendor.js: bundled third-party code; do not edit manually.
+## Where to edit
 
-The gateway serves the assembled JavaScript at the existing URL. The loader in
-runtime/frontend_assets.py combines the files in their original order. CSS
-overrides are inserted in the same order as before to preserve the interface.
-Restart the gateway after editing these files.
+| File | Purpose |
+| --- | --- |
+| `index.html` | The page, sidebar and chat form. |
+| `style.css` | Main design and colors. |
+| `api.js` | Requests to the backend. |
+| `app.js` | Main chat state and user interactions. |
+| `runtime/chat_extensions.js` | Chat response behavior. |
+| `runtime/interaction.js` | Live progress and spelling controls. |
+| `runtime/formatting.js` | Markdown rendering and fallback. |
+| `runtime/final_metrics.js` | Compression measurements. |
+| `runtime/layout.css` | Responsive and comparison layout. |
+| `runtime/layout.js` | Layout initialization and math rendering. |
+| `runtime/vendor.js` | Bundled external library; do not edit manually. |
+
+## How it runs
+
+1. The browser opens `index.html` and loads `style.css` and `api.js`.
+2. The browser loads `/app.js` from the current Python gateway.
+3. The loader `runtime/frontend_assets.py` assembles the source files in the
+   original order, including both CSS sections in `layout.css`.
+4. The frontend communicates with the existing Askly APIs.
+
+When editing the frontend, restart the gateway and refresh your browser.
+The loader stays in place for compatibility with the working application.

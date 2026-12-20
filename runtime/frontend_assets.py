@@ -1,10 +1,14 @@
-"""Assemble the browser script in its original execution order."""
+"""Assemble a small set of frontend files without changing browser behavior.
+
+The HTML still requests /app.js. This compatibility loader combines the
+feature files in exactly the same order as the previous working frontend.
+"""
 from pathlib import Path
 import json
 
 
 def build_frontend_script(root: Path) -> str:
-    """Keep the existing frontend behavior while loading readable JS files."""
+    """Return the browser JavaScript using the existing initialization order."""
     folder = root / "frontend" / "runtime"
 
     def read(name):
@@ -16,16 +20,40 @@ def build_frontend_script(root: Path) -> str:
     assert "new ChatApp();" in script
     script = script.replace("new ChatApp();", read("chat_extensions.js"))
     script = read("vendor.js") + "\n" + script
-    for name in (
-        "responsive.js", "comparison_layout.js", "pipeline_progress.js",
-        "markdown_fallback.js", "markdown_render.js", "spelling_control.js",
+
+    # The layout CSS and JS files each contain two earlier components.
+    # Restore their boundaries so the generated browser code is unchanged.
+    layout = read("layout.js")
+    js_marker = "})();\n\n\n(function () {"
+    if layout.count(js_marker) != 1:
+        raise ValueError("Expected two layout initializers")
+    first, second = layout.split(js_marker, 1)
+    responsive_js = first + "})();"
+    comparison_js = "\n\n\n(function () {" + second
+
+    styles = read("layout.css")
+    css_marker = "\n    \n        #chat .askly-compare {"
+    if styles.count(css_marker) != 1:
+        raise ValueError("Expected two CSS sections")
+    responsive_css, tail = styles.split(css_marker, 1)
+    comparison_css = css_marker + tail
+
+    for component, stylesheet in (
+        (responsive_js, responsive_css),
+        (comparison_js, comparison_css),
     ):
-        component = read(name)
-        # Keep the original style insertion order while editing CSS separately.
-        if name in ("responsive.js", "comparison_layout.js"):
-            css = read(name.replace(".js", ".css"))
-            component = component.replace("__ASKLY_CSS__", json.dumps(css), 1)
-        script += component
+        script += component.replace("__ASKLY_CSS__", json.dumps(stylesheet), 1)
+
+    # Progress must run before the Markdown handlers, then spelling control.
+    interactions = read("interaction.js")
+    spelling_marker = "\n// ASKLY_VISIBLE_SPELLING_V3"
+    if interactions.count(spelling_marker) != 1:
+        raise ValueError("Expected spelling control section")
+    progress, spelling = interactions.split(spelling_marker, 1)
+    script += progress
+    script += read("formatting.js")
+    script += spelling_marker + spelling
+
     script = script.replace(
         "head('Prompt Optimization',optimized)",
         "head(Number(data.timings_ms?.optimization) === 0 ? 'Prompt Optimization - Skipped (Natural response)' : 'Prompt Optimization',optimized)"
