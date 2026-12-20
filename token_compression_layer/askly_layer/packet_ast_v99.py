@@ -334,7 +334,7 @@ class PacketASTReducer:
 
 
 
-    def validate_secondary_semantic(self, pairs, audit):
+    def validate_secondary_semantic(self, pairs, audit, min_full_similarity=0.85):
 
         import numpy as np
 
@@ -394,7 +394,7 @@ class PacketASTReducer:
 
             return False
 
-        if similarities[-1] < 0.85:
+        if similarities[-1] < min_full_similarity:
 
             audit["neural_status"] = (
                 "full_prompt_similarity_rejected"
@@ -967,7 +967,7 @@ class PacketASTReducer:
 
                     accepted = (
                         self.validate_secondary_semantic(
-                            pairs, audit
+                            pairs, audit, min_full_similarity=0.80
                         )
                     )
 
