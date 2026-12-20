@@ -486,7 +486,7 @@ class FullPipelineOrchestrator(Orchestrator):
             missing = sorted({key for unit in routed['compression_units'] for key in required[unit['route']['provider']] if not os.getenv(key)})
             if missing:
                 c.state = 'failed'
-                c.result['question'] = 'Missing provider secrets: ' + ', '.join(missing)
+                c.result['question'] = ('Missing provider secrets: ' + ', '.join(missing) + '. Configure the named keys in Kaggle Secrets, copy them into the gateway and dispatch service environments, then restart those services. Never paste API keys into chat or commit them to GitHub.')
                 return self.view(c)
             c.result['_live_progress'].update({
                 'stage': 'Generating final responses',
