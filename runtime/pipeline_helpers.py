@@ -453,7 +453,51 @@ def public_progress_summary(progress):
     result = {'stage': stage}
     for name in ('optimized', 'metrics', 'routes'):
         if isinstance(progress.get(name), list):
-            # Empty arrays preserve the current frontend's progress checks,
-            # without sending private prompts, documents or model details.
+            # Stage flags do not carry the underlying raw packets.
             result[name] = []
+
+    # Only the original user request is previewed, not the optimized prompt.
+    # Source-material payloads remain private to the backend and final view.
+    preview = progress.get('request_preview')
+    if isinstance(preview, str):
+        result['request_preview'] = preview[:300]
+
+    # Numerical compression metrics are useful in the live frontend.
+    # No source text, AST references or raw prompts are returned.
+    rows = progress.get('metrics')
+    numeric_keys = (
+        'before', 'after', 'prompt_before', 'prompt_after',
+        'document_before', 'document_after', 'before_bytes', 'after_bytes'
+    )
+    if isinstance(rows, list):
+        totals = {key: 0 for key in numeric_keys}
+        for row in rows[:100]:
+            if not isinstance(row, dict):
+                continue
+            for key in numeric_keys:
+                val = row.get(key, 0)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    if 0 <= val < 1000000000000:
+                        totals[key] += int(val)
+        result['totals'] = totals
+
+    # Provider/model names only: no prompts or dispatch packet content.
+    routes = progress.get('routes')
+    if isinstance(routes, list):
+        public_routes = []
+        for item in routes[:20]:
+            if not isinstance(item, dict):
+                continue
+            route = item.get('route')
+            if not isinstance(route, dict):
+                continue
+            provider = route.get('provider')
+            model = route.get('model')
+            if all(isinstance(x, str) and
+                   0 < len(x) <= 100 and
+                   all(c.isalnum() or c in '-_./:' for c in x)
+                   for x in (provider, model)):
+                public_routes.append({'provider': provider, 'model': model})
+        result['route_labels'] = public_routes
+
     return result

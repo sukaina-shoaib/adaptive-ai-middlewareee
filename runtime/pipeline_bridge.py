@@ -334,6 +334,7 @@ class FullPipelineOrchestrator(Orchestrator):
             # Prepare the confirmed packet before SDTC; see pipeline_helpers.py.
             packet, default_notice = prepare_confirmed_packet(c)
             c.result['_live_progress'] = {
+                'request_preview': c.processed.get('text', '')[:300],
                 'stage': 'Prompt Engineering completed',
                 'optimized': [
                     u.get('prompt', '')
