@@ -224,3 +224,149 @@ def compress_visual_input(raw, mime):
         )
 
         return raw, mime, audit
+
+
+# Document extraction: preserve original media and append OCR only when accepted.
+# These functions are kept together because extract_document_v97 calls
+# extract_document_before_ocr_v122.
+from pathlib import Path
+from io import BytesIO
+from PIL import Image
+import httpx
+
+async def extract_document_before_ocr_v122(filename, raw):
+    """Extract canonical document text once, before SDTC measures compression."""
+    import asyncio, re
+    from context_manager_v8.extract import extract_text, MAX_CHARS
+    ext = Path(filename).suffix.lower()
+    media = {'.pdf', '.docx', '.pptx', '.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff', '.bmp', '.gif'}
+    if not raw or len(raw) > 50 * 1024 ** 2:
+        raise ValueError('Empty file or file exceeds 50 MiB')
+    if ext in {'.png', '.jpg', '.jpeg', '.webp',
+               '.tif', '.tiff', '.bmp', '.gif'}:
+        import hashlib
+        with Image.open(BytesIO(raw)) as im:
+            im.verify()
+        return (
+            '[Visual attachment: ' + Path(filename).name
+            + '; image reference: '
+            + hashlib.sha256(raw).hexdigest()
+            + '. Actual image supplied during execution.]'
+        )
+    if ext not in media:
+        return await asyncio.to_thread(extract_text, filename, raw)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=5), trust_env=False) as client:
+        response = await client.post('http://127.0.0.1:8002/v1/extract/context', files={'file': (Path(filename).name, raw, 'application/octet-stream')})
+        response.raise_for_status()
+        result = response.json()
+    value = result.get('text', '')
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_CHARS:
+        raise ValueError('No usable extracted text or document exceeds extraction limit')
+    body = re.sub('!\\[[^\\]]*\\]\\([^\\n]*?\\)', '', value)
+    body = re.sub('(?m)^#{1,6}[^\\n]*$', '', body)
+    body = re.sub('(?m)^> OCR transcription[^\\n]*$', '', body)
+    if len(re.findall('[^\\W\\d_]+', body)) < 5:
+        raise ValueError('No substantive text extracted')
+    note = '[Extraction note: OCR transcription, where present, is unverified; original visual content is authoritative.]\n\n'
+    return note + value if result.get('warnings') or '> OCR transcription' in value else value
+
+
+async def extract_document_v97(filename, raw):
+
+    import asyncio
+    import io
+    from pathlib import Path
+
+    original = await extract_document_before_ocr_v122(
+        filename, raw
+    )
+
+    image_extensions = {
+        ".png", ".jpg", ".jpeg",
+        ".webp", ".bmp", ".tiff", ".tif"
+    }
+
+    if Path(filename).suffix.lower() not in image_extensions:
+        return original
+
+    try:
+
+        from PIL import Image
+
+        from token_compression_layer.askly_layer.ocr_quality import (
+            read_image
+        )
+
+        from token_compression_layer.askly_layer.ocr_health import (
+            ocr_status
+        )
+
+        status = ocr_status()
+
+        if not status.get("available"):
+
+            print("ASKLY_OCR_UNAVAILABLE", status)
+
+            return original
+
+        def recognize():
+
+            with Image.open(io.BytesIO(raw)) as image:
+
+                image.load()
+
+                return read_image(
+                    image,
+                    fast=True
+                )
+
+        reading = await asyncio.to_thread(recognize)
+
+        print(
+            "ASKLY_OCR_RESULT",
+            {
+                "filename": filename,
+                "accepted": reading.accepted,
+                "confidence": reading.confidence,
+                "words": reading.word_count,
+                "possible_code": reading.possible_code
+            },
+            flush=True
+        )
+
+        if not reading.accepted:
+            return original
+
+        if reading.word_count < 3:
+            return original
+
+        if not reading.text.strip():
+            return original
+
+        label = (
+            "OCR transcript; preserve code and numerical values"
+            if reading.possible_code
+            else "OCR transcript"
+        )
+
+        if not isinstance(original, str):
+            return original
+
+        return (
+            original
+            + "\n\n[" + label + "]\n"
+            + reading.text
+        )
+
+    except Exception as error:
+
+        print(
+            "ASKLY_OCR_ERROR",
+            type(error).__name__,
+            str(error),
+            flush=True
+        )
+
+        return original
+
+

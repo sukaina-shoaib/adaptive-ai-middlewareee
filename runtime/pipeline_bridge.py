@@ -39,41 +39,8 @@ async def post_json(path, body):
             raise ValueError(f'Downstream API returned HTTP {response.status_code}')
         return response.json()
 
-async def extract_document_before_ocr_v122(filename, raw):
-    """Extract canonical document text once, before SDTC measures compression."""
-    import asyncio, re
-    from context_manager_v8.extract import extract_text, MAX_CHARS
-    ext = Path(filename).suffix.lower()
-    media = {'.pdf', '.docx', '.pptx', '.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff', '.bmp', '.gif'}
-    if not raw or len(raw) > 50 * 1024 ** 2:
-        raise ValueError('Empty file or file exceeds 50 MiB')
-    if ext in {'.png', '.jpg', '.jpeg', '.webp',
-               '.tif', '.tiff', '.bmp', '.gif'}:
-        import hashlib
-        with Image.open(BytesIO(raw)) as im:
-            im.verify()
-        return (
-            '[Visual attachment: ' + Path(filename).name
-            + '; image reference: '
-            + hashlib.sha256(raw).hexdigest()
-            + '. Actual image supplied during execution.]'
-        )
-    if ext not in media:
-        return await asyncio.to_thread(extract_text, filename, raw)
-    async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=5), trust_env=False) as client:
-        response = await client.post('http://127.0.0.1:8002/v1/extract/context', files={'file': (Path(filename).name, raw, 'application/octet-stream')})
-        response.raise_for_status()
-        result = response.json()
-    value = result.get('text', '')
-    if not isinstance(value, str) or not value.strip() or len(value) > MAX_CHARS:
-        raise ValueError('No usable extracted text or document exceeds extraction limit')
-    body = re.sub('!\\[[^\\]]*\\]\\([^\\n]*?\\)', '', value)
-    body = re.sub('(?m)^#{1,6}[^\\n]*$', '', body)
-    body = re.sub('(?m)^> OCR transcription[^\\n]*$', '', body)
-    if len(re.findall('[^\\W\\d_]+', body)) < 5:
-        raise ValueError('No substantive text extracted')
-    note = '[Extraction note: OCR transcription, where present, is unverified; original visual content is authoritative.]\n\n'
-    return note + value if result.get('warnings') or '> OCR transcription' in value else value
+# Document extraction and OCR are maintained in pipeline_helpers.py.
+from pipeline_helpers import extract_document_v97, extract_document_before_ocr_v122
 
 def install_current_attachment_selection(coordinator):
     """Current request uploads take priority; retry failed extraction, never reuse an old failed upload."""
@@ -155,8 +122,13 @@ import re
 
 
 class FullPipelineOrchestrator(Orchestrator):
+    """Run the existing Askly stages while keeping request state in one place.
+
+    Each overridden method retains the gateway's original API contract.
+    """
 
     async def detect(self, c):
+        """Review the detected request and keep spelling suggestions available."""
         import asyncio
         original = c.processed.get('original_text', '')
         proposed = c.processed.get('text', '')
@@ -272,12 +244,14 @@ class FullPipelineOrchestrator(Orchestrator):
         return result
 
     async def confirm(self, c, types, styles, prompt_choice):
+        """Validate response styles before the user-confirmed request runs."""
         styles = normalize_styles_v104(styles)
         print("ASKLY_PROMPT_CHOICE:", prompt_choice, flush=True)
 
         return await super().confirm(c, types, styles, prompt_choice)
 
     async def clarify(self, c, prompt, files):
+        """Apply clarification input, restoring prior state if it fails."""
         if c.state != 'clarify':
             raise ValueError('Request is not awaiting clarification')
         previous = c.processed.copy()
@@ -311,12 +285,17 @@ class FullPipelineOrchestrator(Orchestrator):
             raise
 
     def view(self, c):
+        """Return the existing frontend response fields unchanged."""
         out = super().view(c)
         if c.state in ('completed', 'partial'):
             out.update(final_response=c.result.get('final_response', ''), images=c.result.get('images', []), original_response=c.result.get('original_response', ''), original_images=c.result.get('original_images', []), compression_metrics=c.result.get('compression_metrics', []), unit_results=c.result.get('unit_results', []), message='', askly_pipeline_display=c.result.get('askly_pipeline_display', {}))
         return out
 
     async def optimize(self, c):
+        """Run context selection, planning, compression, routing and dispatch.
+
+        The order of these steps matters; do not reorder them during cleanup.
+        """
         if self.context_v8 is None:
             initial = await super().optimize(c)
         else:
@@ -829,6 +808,7 @@ from frontend_assets import build_frontend_script
 JS = build_frontend_script(ROOT)
 
 async def runtime_js(request):
+    """Serve the assembled frontend code without browser caching."""
 
     updated_js = JS
 
@@ -842,6 +822,7 @@ async def runtime_js(request):
 
 
 async def image(request):
+    """Return an image belonging to the authenticated request session."""
     response = Response()
     c = gateway.context(request, response, request.path_params['request_id'])
     data = c.result.get('image_data', {}).get(request.path_params['unit_id'])
@@ -856,6 +837,7 @@ if len(password) < 12:
 expected = base64.b64encode(('askly:' + password).encode()).decode()
 
 class ProtectedApp:
+    """Require HTTP Basic authentication for the private demo UI."""
 
     def __init__(self, inner):
         self.inner = inner
@@ -878,111 +860,13 @@ class ProtectedApp:
             await self.inner(scope, receive, send)
 
 
-async def extract_document_v97(filename, raw):
-
-    import asyncio
-    import io
-    from pathlib import Path
-
-    original = await extract_document_before_ocr_v122(
-        filename, raw
-    )
-
-    image_extensions = {
-        ".png", ".jpg", ".jpeg",
-        ".webp", ".bmp", ".tiff", ".tif"
-    }
-
-    if Path(filename).suffix.lower() not in image_extensions:
-        return original
-
-    try:
-
-        from PIL import Image
-
-        from token_compression_layer.askly_layer.ocr_quality import (
-            read_image
-        )
-
-        from token_compression_layer.askly_layer.ocr_health import (
-            ocr_status
-        )
-
-        status = ocr_status()
-
-        if not status.get("available"):
-
-            print("ASKLY_OCR_UNAVAILABLE", status)
-
-            return original
-
-        def recognize():
-
-            with Image.open(io.BytesIO(raw)) as image:
-
-                image.load()
-
-                return read_image(
-                    image,
-                    fast=True
-                )
-
-        reading = await asyncio.to_thread(recognize)
-
-        print(
-            "ASKLY_OCR_RESULT",
-            {
-                "filename": filename,
-                "accepted": reading.accepted,
-                "confidence": reading.confidence,
-                "words": reading.word_count,
-                "possible_code": reading.possible_code
-            },
-            flush=True
-        )
-
-        if not reading.accepted:
-            return original
-
-        if reading.word_count < 3:
-            return original
-
-        if not reading.text.strip():
-            return original
-
-        label = (
-            "OCR transcript; preserve code and numerical values"
-            if reading.possible_code
-            else "OCR transcript"
-        )
-
-        if not isinstance(original, str):
-            return original
-
-        return (
-            original
-            + "\n\n[" + label + "]\n"
-            + reading.text
-        )
-
-    except Exception as error:
-
-        print(
-            "ASKLY_OCR_ERROR",
-            type(error).__name__,
-            str(error),
-            flush=True
-        )
-
-        return original
-
-
 
 # ASKLY_LIVE_UPDATES_V1
 
 from fastapi.responses import JSONResponse
 
 async def live_progress(request: Request):
+    """Expose only the stored progress information for this request."""
 
     response = Response()
 
