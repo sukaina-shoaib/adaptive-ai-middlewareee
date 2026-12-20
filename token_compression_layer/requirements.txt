@@ -9,3 +9,4 @@ Pillow>=10,<13
 markdown-it-py>=3,<5
 # Optional for exact BPE counts: tiktoken
 # Optional OCR: pytesseract + native Tesseract installation
+psycopg2-binary==2.9.13

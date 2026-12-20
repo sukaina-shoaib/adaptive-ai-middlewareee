@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sqlite3
+from .postgres_storage import postgres_enabled, postgres_connection
 from contextlib import closing
 from pathlib import Path
 from threading import RLock
@@ -16,6 +17,8 @@ class ContextCoordinator:
         self.selector = selector if selector is not None else ContextManager(models, budget)
         self.db_path = str(db_path)
         self.lock = RLock()
+        if postgres_enabled():
+            return
         with self.connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS sources ('
                        'owner TEXT NOT NULL, chat TEXT NOT NULL, id TEXT NOT NULL, '
@@ -41,6 +44,8 @@ class ContextCoordinator:
                    int(os.getenv('ASKLY_V8_CONTEXT_BUDGET','2000')))
 
     def connect(self):
+        if postgres_enabled():
+            return postgres_connection({'sources': 'context_sources'})
         return closing(sqlite3.connect(self.db_path, timeout=10))
 
     @staticmethod

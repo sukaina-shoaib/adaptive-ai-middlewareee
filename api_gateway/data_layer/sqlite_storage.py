@@ -1,4 +1,5 @@
 import sqlite3
+from .postgres_storage import postgres_enabled, postgres_connection
 import json
 import os
 from pathlib import Path
@@ -9,12 +10,16 @@ class ChatStorage:
     """Local POC history, scoped to the browser identity."""
     def __init__(self, path=None):
         self.path = path or os.getenv('ASKLY_CHAT_DB', str(Path(__file__).resolve().parents[1]/'chat_history.sqlite3'))
+        if postgres_enabled():
+            return
         with self.connect() as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.execute('CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL, messages TEXT NOT NULL, updated REAL NOT NULL)')
             db.execute('CREATE INDEX IF NOT EXISTS chats_owner ON chats(owner, updated)')
 
     def connect(self):
+        if postgres_enabled():
+            return postgres_connection({'chats': 'chat_history'})
         return sqlite3.connect(self.path, timeout=5)
 
     def list(self, owner):
