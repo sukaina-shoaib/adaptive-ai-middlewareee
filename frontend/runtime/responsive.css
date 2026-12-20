@@ -1,0 +1,85 @@
+
+        * {
+            box-sizing: border-box;
+        }
+
+        main, #chat, #composer {
+            min-width: 0 !important;
+            max-width: 100% !important;
+        }
+
+        #chat {
+            overflow-x: hidden !important;
+        }
+
+        #chat .askly-compare {
+            display: grid !important;
+            grid-template-columns:
+                repeat(2, minmax(0, 1fr)) !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            min-width: 0 !important;
+            gap: 16px;
+            overflow: visible !important;
+            scroll-snap-type: none !important;
+            container-type: inline-size;
+        }
+
+        #chat .askly-compare .askly-panel {
+            width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
+            padding: 16px;
+        }
+
+        .askly-answer-body {
+            min-width: 0 !important;
+            max-width: 100% !important;
+            overflow-wrap: anywhere !important;
+            word-break: normal !important;
+            font-size: 14px;
+            line-height: 1.75;
+            white-space: normal;
+        }
+
+        .askly-answer-body p,
+        .askly-answer-body li,
+        .askly-answer-body blockquote {
+            max-width: 100%;
+            overflow-wrap: anywhere;
+        }
+
+        .askly-answer-body pre,
+        .askly-table-wrap,
+        .katex-display {
+            max-width: 100%;
+            overflow-x: auto;
+        }
+
+        .askly-answer-body img {
+            max-width: 100%;
+            height: auto;
+        }
+
+        .askly-answer-body blockquote {
+            margin: 12px 0;
+            padding: 10px 12px;
+            color: var(--ink);
+        }
+
+        @media (max-width: 1050px) {
+            #chat .askly-compare {
+                grid-template-columns: 1fr !important;
+            }
+        }
+
+        @media (max-width: 600px) {
+            #chat .askly-compare .askly-panel {
+                padding: 12px;
+            }
+
+            .askly-answer-body {
+                font-size: 14px;
+            }
+        }
+    

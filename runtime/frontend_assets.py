@@ -1,5 +1,6 @@
 """Assemble the browser script in its original execution order."""
 from pathlib import Path
+import json
 
 
 def build_frontend_script(root: Path) -> str:
@@ -19,7 +20,12 @@ def build_frontend_script(root: Path) -> str:
         "responsive.js", "comparison_layout.js", "pipeline_progress.js",
         "markdown_fallback.js", "markdown_render.js", "spelling_control.js",
     ):
-        script += read(name)
+        component = read(name)
+        # Keep the original style insertion order while editing CSS separately.
+        if name in ("responsive.js", "comparison_layout.js"):
+            css = read(name.replace(".js", ".css"))
+            component = component.replace("__ASKLY_CSS__", json.dumps(css), 1)
+        script += component
     script = script.replace(
         "head('Prompt Optimization',optimized)",
         "head(Number(data.timings_ms?.optimization) === 0 ? 'Prompt Optimization - Skipped (Natural response)' : 'Prompt Optimization',optimized)"

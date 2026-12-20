@@ -481,8 +481,6 @@ class FullPipelineOrchestrator(Orchestrator):
     async def confirm(self, c, types, styles, prompt_choice):
         styles = normalize_styles_v104(styles)
         print("ASKLY_PROMPT_CHOICE:", prompt_choice, flush=True)
-        print("ASKLY_ORIGINAL:", c.processed.get("original_text"), flush=True)
-        print("ASKLY_CORRECTED:", c.processed.get("text"), flush=True)
 
         return await super().confirm(c, types, styles, prompt_choice)
 
@@ -562,9 +560,7 @@ class FullPipelineOrchestrator(Orchestrator):
                 c.timings['optimization'] = 0.0
                 c.timings['identity_handoff'] = round((perf_counter() - started) * 1000, 2)
             else:
-                print("ASKLY_ACTUAL_PE_INPUT:", payload, flush=True)
                 c.result = await self.timed(c, 'optimization', self.services.optimize(payload))
-                print("ASKLY_ACTUAL_PE_OUTPUT:", c.result, flush=True)
             c.state = {'ready': 'ready_for_compression', 'clarify': 'clarify', 'error': 'failed'}.get(c.result.get('action'), 'failed')
             initial = self.view(c)
         if c.state != 'ready_for_compression':

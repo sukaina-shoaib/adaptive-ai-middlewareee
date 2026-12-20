@@ -62,15 +62,6 @@ def prepare_dispatch(packet, context_decision):
     print("ASKLY_DEBUG_SELECTED:", list(selected), flush=True)
     print("ASKLY_DEBUG_USED:", list(used), flush=True)
     print("ASKLY_DEBUG_MISSING:", list(set(selected) - used), flush=True)
-    print("ASKLY_DEBUG_PE_UNITS:", [
-        {
-            "unit_id": u.get("unit_id"),
-            "prompt": u.get("prompt"),
-            "output_types": u.get("output_types"),
-            "context_refs": list(u.get("context", {}))
-        }
-        for u in units
-    ], flush=True)
 
     if used != set(selected):
         raise BoundaryError('PE did not preserve all required selected sources; specify the source again')
