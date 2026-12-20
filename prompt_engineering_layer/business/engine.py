@@ -150,7 +150,35 @@ class PromptEngineeringEngine:
                         plan = self._build_plan(raw, req)
                 else:
                     try:
-                        raw=self.backend.generate(messages); plan=self._build_plan(raw,req)
+                        raw = self.backend.generate(messages)
+
+                        try:
+                            plan = self._build_plan(raw, req)
+
+                        except ValueError as validation_error:
+
+                            if str(validation_error) != "Selected output type missing":
+                                raise
+
+                            print("ASKLY_PE_RETRY: Missing output type", flush=True)
+
+                            attempts += 1
+
+                            retry_messages = [
+                                dict(message) for message in messages
+                            ]
+
+                            retry_messages[0]["content"] += (
+                                "\nPreserve every confirmed output type: "
+                                + ", ".join(req.selected_output_types)
+                                + ". Include every requested deliverable. "
+                                "Preserve semantic relationships between tasks."
+                            )
+
+                            raw = self.backend.generate(retry_messages)
+                            plan = self._build_plan(raw, req)
+
+                            print("ASKLY_PE_RETRY_SUCCESS", flush=True)
                     except ValueError as error:
                         rejected.append({"error":str(error),"plan":raw,"graph_targets":getattr(error,"targets",None)})
                         if (single and not getattr(self.releaseConfig,'bounded_repair',False)) or (not single and not getattr(self.releaseConfig,'repair',True)):

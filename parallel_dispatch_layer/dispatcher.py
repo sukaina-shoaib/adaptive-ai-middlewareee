@@ -94,11 +94,117 @@ class ParallelDispatcher:
 
                 async with self.limit:
 
-                    output = await self.adapters.generate(
-                        unit["route"],
-                        prompt,
-                        images=unit.get("input_images", [])
-                    )
+                    route = unit["route"]
+
+                    if route.get("execution") == "sequential":
+
+                        # Step 1: Generate the explanation
+                        text_output = await self.adapters.generate(
+                            route,
+                            prompt + (
+                                "\nProduce the requested written content first. "
+                                "The visual will be generated separately. "
+                                "After the complete written answer, append "
+                                "a concise visual description of at most "
+                                "1200 characters between "
+                                "[VISUAL_PROMPT] and [/VISUAL_PROMPT]. "
+                                "Describe the important concepts, visual "
+                                "relationships, labels and layout. "
+                                "Do not copy full programming code into "
+                                "the visual description."
+                            ),
+                            images=unit.get("input_images", [])
+                        )
+
+                        explanation = text_output.get("text", "")
+
+                        if not explanation.strip():
+                            raise ValueError("Text generation returned empty output")
+
+                        # Step 2: Generate the related image
+                        image_prompt = (
+                            "Create a visual illustration matching the request "
+                            "and the generated content below. "
+                            "Keep the illustration relevant and accurate."
+                            "\n\nRequest:\n" + prompt +
+                            "\n\nGenerated content:\n" + explanation
+                        )
+
+                        import re
+
+                        visual_match = re.search(
+                            r"\[VISUAL_PROMPT\](.*?)\[/VISUAL_PROMPT\]",
+                            explanation,
+                            flags=re.DOTALL
+                        )
+
+                        if visual_match:
+
+                            image_prompt = visual_match.group(1).strip()
+
+                            explanation = (
+                                explanation[:visual_match.start()]
+                                + explanation[visual_match.end():]
+                            ).strip()
+
+                            text_output["text"] = explanation
+
+                        else:
+
+                            image_prompt = (
+                                "Create a clear visual illustration of "
+                                "the following request:\n"
+                                + prompt
+                                + "\nRelevant content:\n"
+                                + explanation
+                            )
+
+                        # Enforce Cloudflare provider limit
+                        if len(image_prompt) > 2048:
+
+                            shortened = image_prompt[:2000]
+
+                            if " " in shortened:
+                                shortened = shortened.rsplit(" ", 1)[0]
+
+                            image_prompt = shortened
+
+                        print(
+                            "ASKLY_IMAGE_PROMPT_LENGTH:",
+                            len(image_prompt),
+                            flush=True
+                        )
+
+                        image_output = await self.adapters.generate(
+                            route["image_route"],
+                            image_prompt
+                        )
+
+                        if not image_output.get("image_base64"):
+                            raise ValueError("Image generation returned empty output")
+
+                        # Step 3: Combine both outputs
+                        output = {
+                            **text_output,
+                            "image_base64": image_output["image_base64"],
+                            "image_usage": image_output.get("usage", {}),
+                            "image_model": image_output.get("actual_model"),
+                            "execution": "sequential"
+                        }
+
+                        print(
+                            "ASKLY_MIXED_GROUP_COMPLETED:",
+                            uid,
+                            flush=True
+                        )
+
+                    else:
+
+                        output = await self.adapters.generate(
+                            route,
+                            prompt,
+                            images=unit.get("input_images", [])
+                        )
 
                 return dict(
                     base,
@@ -108,6 +214,25 @@ class ParallelDispatcher:
                 )
 
             except Exception as error:
+
+                if isinstance(error, httpx.HTTPStatusError):
+
+                    print(
+                        "ASKLY_PROVIDER_ERROR:",
+                        error.request.url.host,
+                        error.response.status_code,
+                        error.response.text[:2000],
+                        flush=True
+                    )
+
+                else:
+
+                    print(
+                        "ASKLY_DISPATCH_ERROR:",
+                        type(error).__name__,
+                        str(error),
+                        flush=True
+                    )
 
                 return dict(
                     base,

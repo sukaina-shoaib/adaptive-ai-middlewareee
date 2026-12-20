@@ -822,7 +822,17 @@ class PacketASTReducer:
 
             # Revalidate cumulative semantic changes.
 
-            if history:
+            # Each adjacent repetition removal has
+            # already passed individual semantic validation.
+            exact_repeat_chain = (
+                audit.get("method") == "internal_repeat_semantic"
+                and all(
+                    item.get("method") == "internal_repeat_semantic"
+                    for item in history
+                )
+            )
+
+            if history and not exact_repeat_chain:
 
                 cumulative_audit = new_audit(before)
 

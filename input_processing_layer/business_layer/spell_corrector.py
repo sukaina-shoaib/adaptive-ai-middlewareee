@@ -93,6 +93,30 @@ class SpellCorrector:
 
     @lru_cache(maxsize=4096)
     def basic(self, word):
+
+        # Detect accidental repeated letters.
+        if word not in spelling:
+
+            repeated = set()
+
+            for match in re.finditer(r"([a-z])\1+", word):
+
+                position = match.end() - 1
+
+                candidate = (
+                    word[:position] +
+                    word[position + 1:]
+                )
+
+                if candidate in spelling:
+                    repeated.add(candidate)
+
+            if len(repeated) == 1:
+                candidate = next(iter(repeated))
+
+                if spelling[candidate] >= 100:
+                    return candidate
+
         candidates = self.candidates(word)
         if not candidates:
             return word

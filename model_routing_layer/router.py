@@ -21,7 +21,33 @@ class ModelRouter:
             if not unit['prompt'].strip():
                 raise ValueError('Empty prompt')
             if 'image' in types and len(set(types)) > 1:
-                raise ValueError('Mixed image/text atomic group needs a multimodal workflow')
+
+                if unit.get('input_images'):
+                    raise ValueError('Mixed generation with visual input is not supported yet')
+
+                other_types = set(types) - {'image'}
+
+                if other_types & {'code', 'diagram'}:
+                    provider = 'groq'
+                    model = os.getenv('CODE_MODEL', 'openai/gpt-oss-120b')
+                else:
+                    provider = 'gemini'
+                    model = os.getenv('TEXT_MODEL', 'gemini-3.5-flash-lite')
+
+                unit['route'] = {
+                    'provider': provider,
+                    'model': model,
+                    'execution': 'sequential',
+                    'image_route': {
+                        'provider': 'cloudflare',
+                        'model': os.getenv(
+                            'IMAGE_MODEL',
+                            '@cf/black-forest-labs/flux-1-schnell'
+                        )
+                    }
+                }
+
+                continue
             if unit.get('input_images'):
                 if 'image' in types:
                     raise ValueError(
