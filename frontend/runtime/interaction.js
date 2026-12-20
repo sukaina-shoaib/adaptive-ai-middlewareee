@@ -28,24 +28,30 @@
         const steps = document.createElement("div");
         steps.style.display = "grid";
         steps.style.gap = "8px";
-        const indicators = [
-            "Prompt optimization",
-            "Token compression (SDTC)",
-            "Model routing and generation"
-        ].map(name => {
+        const labels = ["Prompt optimization", "Token compression (SDTC)", "Model routing", "Response generation"];
+        const indicators = [];
+        const rows = [];
+        for (const name of labels) {
             const line = document.createElement("div");
-            line.style.display = "flex";
+            line.style.display = "none";
             line.style.alignItems = "center";
             line.style.gap = "10px";
-            const mark = document.createElement("span");
-            mark.textContent = "○";
-            mark.style.fontWeight = "700";
-            const label = document.createElement("span");
-            label.textContent = name;
-            line.append(mark, label);
+            const indicator = document.createElement("span");
+            indicator.textContent = "○";
+            indicator.style.fontWeight = "700";
+            const title = document.createElement("span");
+            title.textContent = name;
+            line.append(indicator, title);
             steps.appendChild(line);
-            return mark;
-        });
+            rows.push(line);
+            indicators.push(indicator);
+        }
+
+        function showStep(index, done) {
+            rows[index].style.display = "flex";
+            indicators[index].textContent = done ? "✓" : "○";
+        }
+        showStep(0, false);
         const note = document.createElement("p");
         note.className = "askly-caption";
         note.style.marginTop = "12px";
@@ -56,23 +62,24 @@
         let running = true;
 
         function showProgress(data) {
-            // Only derive simple stage flags; never expose raw packet content.
-            const stage = String(data.stage || "").toLowerCase();
             const optimized = Array.isArray(data.optimized);
             const compressed = Array.isArray(data.metrics);
             const routed = Array.isArray(data.routes);
-            indicators[0].textContent = optimized ? "✓" : "○";
-            indicators[1].textContent = compressed ? "✓" : "○";
-            indicators[2].textContent = routed ? "✓" : "○";
 
+            if (optimized) {
+                showStep(0, true);
+                showStep(1, compressed);
+                status.textContent = "Compressing your request...";
+            }
+            if (compressed) {
+                showStep(1, true);
+                showStep(2, routed);
+                status.textContent = "Selecting a model...";
+            }
             if (routed) {
+                showStep(2, true);
+                showStep(3, false);
                 status.textContent = "Generating your response...";
-            } else if (compressed || stage.includes("sdtc")) {
-                status.textContent = "Preparing the compressed request...";
-            } else if (optimized || stage.includes("prompt")) {
-                status.textContent = "Optimizing your prompt...";
-            } else {
-                status.textContent = "Preparing your request...";
             }
         }
 
