@@ -429,3 +429,31 @@ def prepare_confirmed_packet(c):
     for unit in packet['compression_units']:
         unit['context'] = {key: {} for key in unit.get('context', {})}
     return packet, default_notice
+
+def public_progress_summary(progress):
+    """Return only safe processing indicators for the polling endpoint.
+
+    The internal progress object may hold uploaded document text and full
+    optimized/compressed prompts. The browser progress card needs only the
+    current stage and whether each step has produced a result.
+    """
+    if not isinstance(progress, dict):
+        return {}
+
+    # Stage names are set by the gateway itself, not supplied by the user.
+    allowed_stages = {
+        'Prompt Engineering completed',
+        'SDTC completed',
+        'Generating final responses',
+    }
+    stage = progress.get('stage')
+    if stage not in allowed_stages:
+        return {}
+
+    result = {'stage': stage}
+    for name in ('optimized', 'metrics', 'routes'):
+        if isinstance(progress.get(name), list):
+            # Empty arrays preserve the current frontend's progress checks,
+            # without sending private prompts, documents or model details.
+            result[name] = []
+    return result

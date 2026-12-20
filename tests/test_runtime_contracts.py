@@ -26,7 +26,8 @@ from prompt_preview import (
     compressed_prompt_display_v108,
     readable_prompt_display_v110,
 )
-from pipeline_helpers import normalize_styles_v104, preserve_default_prompt_v104, prepare_confirmed_packet
+from pipeline_helpers import (normalize_styles_v104, preserve_default_prompt_v104,
+                              prepare_confirmed_packet, public_progress_summary)
 
 
 def packet(*units):
@@ -235,6 +236,65 @@ class PreparePacketTests(unittest.TestCase):
         result, _ = prepare_confirmed_packet(ctx)
         self.assertEqual(result["compression_units"][0]["output_types"],
                          ["text", "image"])
+
+
+
+class PublicProgressTests(unittest.TestCase):
+    """The polling response must never expose document or prompt content."""
+
+    def test_optimized_prompt_is_not_sent(self):
+        progress = {
+            "stage": "Prompt Engineering completed",
+            "optimized": ["Private user request"],
+            "source_text": "Confidential PDF contents",
+        }
+        result = public_progress_summary(progress)
+        self.assertEqual(result, {"stage": "Prompt Engineering completed",
+                                  "optimized": []})
+        self.assertNotIn("Private", str(result))
+        self.assertNotIn("Confidential", str(result))
+
+    def test_compressed_document_is_not_sent(self):
+        progress = {
+            "stage": "SDTC completed",
+            "optimized": ["original document"],
+            "metrics": [{"before": 100, "after": 90}],
+            "compressed": ["Selected source material: secret"],
+        }
+        result = public_progress_summary(progress)
+        self.assertEqual(result, {
+            "stage": "SDTC completed", "optimized": [], "metrics": [],
+        })
+        self.assertNotIn("secret", str(result))
+        self.assertNotIn("100", str(result))
+
+    def test_routing_metadata_is_not_sent(self):
+        progress = {
+            "stage": "Generating final responses",
+            "optimized": ["prompt"],
+            "metrics": [],
+            "routes": [{"unit": "G1", "route": {"provider": "gemini",
+                        "model": "sensitive-model"}}],
+        }
+        result = public_progress_summary(progress)
+        self.assertEqual(result, {
+            "stage": "Generating final responses",
+            "optimized": [], "metrics": [], "routes": [],
+        })
+
+    def test_unknown_stage_is_not_reflected(self):
+        self.assertEqual(public_progress_summary({
+            "stage": "Confidential prompt text",
+            "optimized": ["secret"],
+        }), {})
+
+    def test_malformed_progress_is_safe(self):
+        self.assertEqual(public_progress_summary(None), {})
+        self.assertEqual(public_progress_summary([]), {})
+        self.assertEqual(public_progress_summary({
+            "stage": "SDTC completed",
+            "metrics": "not an array",
+        }), {"stage": "SDTC completed"})
 
 
 if __name__ == "__main__":

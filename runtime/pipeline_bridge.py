@@ -111,7 +111,7 @@ def install_current_attachment_selection(coordinator):
 from pipeline_helpers import (
     install_context_reference_v113, install_source_metadata_v112,
     normalize_styles_v104, preserve_default_prompt_v104, guard_spelling_v106,
-    compress_visual_input, prepare_confirmed_packet,
+    compress_visual_input, prepare_confirmed_packet, public_progress_summary,
 )
 
 # Display helpers do not modify the compressed packet.
@@ -803,7 +803,7 @@ async def live_progress(request: Request):
     result = c.result or {}
 
     return JSONResponse(
-        result.get('_live_progress', {}),
+        public_progress_summary(result.get('_live_progress', {})),
         headers={'Cache-Control': 'no-store'}
     )
 
