@@ -262,9 +262,11 @@ class PublicProgressTests(unittest.TestCase):
             "compressed": ["Selected source material: secret"],
         }
         result = public_progress_summary(progress)
-        self.assertEqual(result, {
-            "stage": "SDTC completed", "optimized": [], "metrics": [],
-        })
+        self.assertEqual(result["stage"], "SDTC completed")
+        self.assertEqual(result["optimized"], [])
+        self.assertEqual(result["metrics"], [])
+        self.assertEqual(result["totals"]["before"], 100)
+        self.assertEqual(result["totals"]["after"], 90)
         self.assertNotIn("secret", str(result))
         self.assertNotIn("100", str(result))
 
@@ -277,10 +279,26 @@ class PublicProgressTests(unittest.TestCase):
                         "model": "sensitive-model"}}],
         }
         result = public_progress_summary(progress)
-        self.assertEqual(result, {
-            "stage": "Generating final responses",
-            "optimized": [], "metrics": [], "routes": [],
-        })
+        self.assertEqual(result["stage"], "Generating final responses")
+        self.assertEqual(result["routes"], [])
+        self.assertEqual(result["route_labels"],
+                         [{"provider": "gemini", "model": "sensitive-model"}])
+
+    def test_live_progress_numeric_totals_have_no_source_text(self):
+        progress = {
+            "stage": "SDTC completed",
+            "request_preview": "Summarize",
+            "metrics": [{"before": 25, "after": 20,
+                         "prompt_before": 3, "prompt_after": 3,
+                         "source": "Confidential PDF"}],
+            "compressed": ["Secret packet contents"],
+        }
+        result = public_progress_summary(progress)
+        self.assertEqual(result["totals"]["before"], 25)
+        self.assertEqual(result["totals"]["after"], 20)
+        self.assertEqual(result["request_preview"], "Summarize")
+        self.assertNotIn("Confidential", str(result))
+        self.assertNotIn("Secret", str(result))
 
     def test_unknown_stage_is_not_reflected(self):
         self.assertEqual(public_progress_summary({

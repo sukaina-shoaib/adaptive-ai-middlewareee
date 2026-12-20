@@ -1,116 +1,92 @@
-// Live progress display. Final styled results are rendered elsewhere.
-// Never show full optimized/compressed prompts: they can contain document data.
+// Live results appear as each backend stage completes. Final cards use the
+// existing renderer; never transmit raw document or compressed packet data.
 (() => {
-    const originalConfirm = AsklyAPI.prototype.confirm;
-
-    AsklyAPI.prototype.confirm = async function (...args) {
-        const requestId = args[0];
-        const chat = document.getElementById("chat");
-        if (!chat) return originalConfirm.apply(this, args);
-
-        // Temporary progress card; the final result replaces this when ready.
-        const panel = document.createElement("section");
-        panel.className = "askly-panel askly-live-status";
-        panel.id = "live-" + requestId;
-        panel.setAttribute("role", "status");
-        panel.setAttribute("aria-live", "polite");
-        panel.style.padding = "18px";
-        panel.style.margin = "12px 0";
-
-        const heading = document.createElement("h3");
-        heading.className = "askly-panel-title";
-        heading.textContent = "Working on your request";
-        const status = document.createElement("p");
-        status.className = "askly-caption";
-        status.textContent = "Preparing your request...";
-        status.style.margin = "8px 0 14px";
-
-        const steps = document.createElement("div");
-        steps.style.display = "grid";
-        steps.style.gap = "8px";
-        const labels = ["Prompt optimization", "Token compression (SDTC)", "Model routing", "Response generation"];
-        const indicators = [];
-        const rows = [];
-        for (const name of labels) {
-            const line = document.createElement("div");
-            line.style.display = "none";
-            line.style.alignItems = "center";
-            line.style.gap = "10px";
-            const indicator = document.createElement("span");
-            indicator.textContent = "○";
-            indicator.style.fontWeight = "700";
-            const title = document.createElement("span");
-            title.textContent = name;
-            line.append(indicator, title);
-            steps.appendChild(line);
-            rows.push(line);
-            indicators.push(indicator);
-        }
-
-        function showStep(index, done) {
-            rows[index].style.display = "flex";
-            indicators[index].textContent = done ? "✓" : "○";
-        }
-        showStep(0, false);
-        const note = document.createElement("p");
-        note.className = "askly-caption";
-        note.style.marginTop = "12px";
-        note.textContent = "Detailed metrics and the formatted response will appear when processing finishes.";
-        panel.append(heading, status, steps, note);
-        chat.appendChild(panel);
-
-        let running = true;
-
-        function showProgress(data) {
-            const optimized = Array.isArray(data.optimized);
-            const compressed = Array.isArray(data.metrics);
-            const routed = Array.isArray(data.routes);
-
-            if (optimized) {
-                showStep(0, true);
-                showStep(1, compressed);
-                status.textContent = "Compressing your request...";
-            }
-            if (compressed) {
-                showStep(1, true);
-                showStep(2, routed);
-                status.textContent = "Selecting a model...";
-            }
-            if (routed) {
-                showStep(2, true);
-                showStep(3, false);
-                status.textContent = "Generating your response...";
-            }
-        }
-
-        async function poll() {
-            while (running) {
-                try {
-                    const response = await fetch(
-                        "/api/runtime/progress/" + encodeURIComponent(requestId),
-                        { cache: "no-store" }
-                    );
-                    if (response.ok && running) {
-                        const data = await response.json();
-                        if (running && data && data.stage) showProgress(data);
-                    }
-                } catch (error) {
-                    // A polling error must not stop the ongoing model request.
-                    console.debug("Progress update unavailable:", error.message);
-                }
-                if (!running) break;
-                await new Promise(resolve => setTimeout(resolve, 500));
-            }
-        }
-
-        poll();
-        try {
-            return await originalConfirm.apply(this, args);
-        } finally {
-            running = false;
-            panel.remove();
-        }
+  const previous = AsklyAPI.prototype.confirm;
+  AsklyAPI.prototype.confirm = async function(...args) {
+    const id=args[0], chat=document.getElementById("chat");
+    if (!chat) return previous.apply(this,args);
+    const container=document.createElement("div");
+    container.className="askly-live-results";
+    chat.appendChild(container);
+    const add=(tag,cls,value)=>{
+      const el=document.createElement(tag);
+      if(cls) el.className=cls;
+      if(value!==undefined) el.textContent=value;
+      return el;
     };
+    const card=(title,cls="")=>{
+      const panel=add("section","askly-panel "+cls);
+      panel.appendChild(add("h3","askly-panel-title",title));
+      container.appendChild(panel);
+      return panel;
+    };
+    const progress=card("Processing your request");
+    const message=add("p","askly-caption","Preparing your request...");
+    progress.appendChild(message);
+    const seen={prompt:false,metrics:false,route:false};
+    let running=true;
+    const fmt=n=>Number(n||0).toLocaleString();
+    function render(data) {
+      if(Array.isArray(data.optimized)&&!seen.prompt) {
+        seen.prompt=true;
+        const p=card("Prompt Optimization");
+        p.appendChild(add("div","askly-prompt-text",data.request_preview||"Prompt prepared."));
+        p.appendChild(add("p","askly-caption","Original request preview; optimized prompt appears in the final result."));
+        message.textContent="Compressing your request...";
+      }
+      if(data.totals&&!seen.metrics) {
+        seen.metrics=true;
+        const p=card("Token Compression (SDTC)","askly-compression");
+        const grid=add("div","askly-metrics");
+        const t=data.totals;
+        for(const [title,before,after] of [
+          ["Combined tokens",t.before,t.after],
+          ["Prompt tokens",t.prompt_before,t.prompt_after],
+          ["Document tokens",t.document_before,t.document_after],
+          ["Combined bytes",t.before_bytes,t.after_bytes]
+        ]) {
+          const a=Number(before||0),b=Number(after||0);
+          const c=add("div","askly-metric");
+          c.appendChild(add("div","askly-metric-label",title));
+          c.appendChild(add("div","askly-metric-value",fmt(a)+" → "+fmt(b)));
+          c.appendChild(add("div","askly-metric-delta",
+            "Reduction: "+(a?((a-b)*100/a).toFixed(2)+"%":"—")));
+          grid.appendChild(c);
+        }
+        p.appendChild(grid);
+        p.appendChild(add("p","askly-caption","Live token totals; detailed compressed prompt appears in the final result."));
+        message.textContent="Selecting a model...";
+      }
+      if(Array.isArray(data.routes)&&!seen.route) {
+        seen.route=true;
+        const p=card("Model Routing");
+        const names=(data.route_labels||[]).map(x=>x.provider+" / "+x.model);
+        p.appendChild(add("div","askly-prompt-text",names.join("\n")||"Model selected."));
+        const waiting=card("Response Generation");
+        waiting.appendChild(add("p","askly-caption","Generating original and compressed responses..."));
+        message.textContent="Generating your response...";
+      }
+    }
+    async function poll() {
+      while(running) {
+        try {
+          const response=await fetch("/api/runtime/progress/"+encodeURIComponent(id),
+            {cache:"no-store"});
+          if(running&&response.ok) {
+            const data=await response.json();
+            if(running&&data&&data.stage) render(data);
+          }
+        } catch(error) {
+          console.debug("Progress update unavailable:",error.message);
+        }
+        if(!running)break;
+        await new Promise(resolve=>setTimeout(resolve,500));
+      }
+    }
+    poll();
+    try {return await previous.apply(this,args);}
+    finally {running=false;container.remove();}
+  };
 })();
 
 // ASKLY_VISIBLE_SPELLING_V3
