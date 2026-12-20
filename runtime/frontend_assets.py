@@ -28,15 +28,17 @@ def build_frontend_script(root: Path) -> str:
     if layout.count(js_marker) != 1:
         raise ValueError("Expected two layout initializers")
     first, second = layout.split(js_marker, 1)
-    responsive_js = first + "})();"
-    comparison_js = "\n\n\n(function () {" + second
+    responsive_js = first + "})();\n"
+    comparison_js = "\n\n(function () {" + second
 
     styles = read("layout.css")
     css_marker = "\n    \n        #chat .askly-compare {"
     if styles.count(css_marker) != 1:
         raise ValueError("Expected two CSS sections")
     responsive_css, tail = styles.split(css_marker, 1)
-    comparison_css = css_marker + tail
+    # The first newline and four spaces belonged to responsive.css.
+    responsive_css += "\n    "
+    comparison_css = "\n        #chat .askly-compare {" + tail
 
     for component, stylesheet in (
         (responsive_js, responsive_css),
